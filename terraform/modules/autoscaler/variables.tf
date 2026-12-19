@@ -58,3 +58,23 @@ variable "additional_instance_types" {
   type    = list(string)
   default = []
 }
+
+variable "ami_id" {
+  type    = string
+  default = null
+}
+
+variable "worker_boot" {
+  type    = string
+  default = null
+}
+
+variable "prepare_guard" {
+  type    = string
+  default = ""
+}
+
+variable "suspended_processes" {
+  type    = list(string)
+  default = []
+}

@@ -8,6 +8,7 @@ jenkins:
           host: "jenkins-agent"
           port: 22
           sshHostKeyVerificationStrategy: "nonVerifyingKeyVerificationStrategy"
+      mode: EXCLUSIVE
       name: "docs"
       numExecutors: 1
       remoteFS: "/var/jenkins_home"

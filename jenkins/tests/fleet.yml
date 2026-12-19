@@ -1,0 +1,16 @@
+---
+# Render the production template against the mocked Terraform outputs.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fleet_dir: "{{ lookup('env', 'GITHUB_WORKSPACE') + '/jenkins' }}"
+    fleet_settings: "{{ lookup('file', fleet_dir + '/fleet_guard.json') | from_json }}"
+    fleet_epoch:
+      content: "{{ '12345' | b64encode }}"
+  tasks:
+    - name: Render a startup hook for offline tests
+      ansible.builtin.template:
+        src: ../ansible/roles/setup_jenkins_fleet/templates/tvm-stage-3020.groovy.j2
+        dest: "{{ fleet_dir }}/hook.groovy"
+        mode: '0600'

@@ -1,31 +1,46 @@
-# ci-packer
+# Build Jenkins worker AMIs
 
-Builds AMIs for Jenkins workers.
+The stock amd64 image caches the CPU, GPU, WASM and TIRX manylinux images.
+Stock arm64 caches the ARM and TIRX manylinux images. GPU workers inherit the
+amd64 cache and verify it again after the NVIDIA runtime starts. TIRX EXTRA
+uses the same GPU toolchain image as TVM, on an amd64 CPU worker.
 
-## Docker cache
+Packer reads the same [digest catalog](../terraform/fleet/catalog.json) as
+Terraform. It pulls each public image by digest for the native architecture,
+runs a network-disabled smoke test and creates a stopped container to retain
+the layers. The hourly cleanup preserves those containers. Jenkins still
+authenticates and pulls through ECR on each build. Matching local layers can
+be reused across registries. A changed digest can require new layers.
 
-`jenkins-agents/stock/variables.pkr.hcl` lists the images to preload on x86-64
-and ARM workers. Keep the digest aligned with TIRX's `docker-images.ini`.
-GPU AMIs inherit the x86-64 cache. The separate EXTRA image is not cached.
+## Build with GitHub Actions
 
-Stopped `ci-ami-cache-*` containers protect cached layers from cleanup.
-Keep these containers and the cache-aware hourly cleanup in place.
-ECR pulls still fetch metadata but reuse matching local layers.
+Use the [packer workflow](../.github/workflows/packer_build.yml) in `tlc-pack/ci`.
+It runs on Sundays at 00:00 UTC and on pushes to main that change `packer/**`
+or `terraform/fleet/catalog.json`. Check for an active or completed run for
+your revision before starting one manually.
 
-## Rollout
+1. For a manual build, select **Actions → packer → Run workflow → main**.
+   Leave **existing_build** blank. The workflow uses the existing
+   `PACKER_AWS_ACCESS_KEY_ID` and `PACKER_AWS_SECRET_ACCESS_KEY` secrets.
+   Packer and the AWS CLI use the same AWS environment variables.
+   A build creates billable EC2 instances, volumes, snapshots and private AMIs
+   in us-west-2. The summary records the 14-digit UTC build ID.
+2. The workflow builds base, stock and GPU images in order. It checks the
+   three worker AMIs against the catalog and produces a Terraform patch in
+   the summary and as an artifact. If image creation succeeded but the
+   lookup failed, enter that build ID in **existing_build** to regenerate
+   the patch without another build. Already pinned images need no patch.
+3. Download and unpack the artifact. From the repository root, run
+   `git apply --check /path/to/fleet-amis-ID.patch` and then
+   `git apply /path/to/fleet-amis-ID.patch` with the actual filename.
+   Review the three AMI IDs in `terraform/vars/tvm-ci-prod.auto.tfvars`
+   in a separate PR. Building images leaves running groups unchanged.
+4. Follow the [fleet rollout](../terraform/README.md) for Terraform, Jenkins preparation
+   and deployment at the same revision. **Before the first merge touching
+   Terraform**, adopt the recovered resources as documented there. A push
+   to main under Terraform triggers the apply workflow.
 
-1. Merge to `main` and wait for the `packer` workflow to succeed, or start it
-   manually. It builds and registers the AMIs in `us-west-2`.
-2. Review the Terraform plan, then run **terraform apply** to update worker
-   launch templates. Packer does not trigger this automatically.
-3. Verify cache reuse and CI timings on a newly launched worker. Existing
-   workers keep their old AMIs.
-
-Run local tests with:
-
-```bash
-python3 -m unittest discover -s packer/tests -v
-```
-
-These tests mock Docker. Real image pulls, cleanup, and AMI boot still require
-integration testing. The workflow runs Packer validation before each build.
+For local template and cache tests run `packer/scripts/validate.sh` from
+the repository root with Packer 1.16.3, Bash and Python 3.9+. This installs
+the Amazon plugin without launching EC2 instances. Check the first fresh
+worker's ECR pull logs and elapsed time to measure actual layer reuse.

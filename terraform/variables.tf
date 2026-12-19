@@ -126,3 +126,8 @@ variable "access_logs_target_bucket" {
   default     = "bucket-access-logs-tvm-ci-prod"
   type        = string
 }
+
+variable "fleet_amis" {
+  description = "Reviewed AMIs for automatic Prepare and single-use build workers."
+  type        = object({ cpu = string, gpu = string, arm = string })
+}

@@ -1,5 +1,6 @@
 locals {
   head_node_startup_script = templatefile("${path.module}/templates/head_node_startup_script.sh.tpl", {
+    volume_serial = replace(aws_ebs_volume.jobs_storage.id, "-", "")
   })
 }
 
@@ -130,6 +131,11 @@ resource "aws_instance" "jenkins_head_node" {
   tags = {
     Name        = "${title(var.environment)}-Jenkins-Head-Node"
     Environment = "title(var.environment)"
+  }
+  # Bootstrap is for new controllers. The v3 provider would replace a
+  # running controller just to update its first-boot script.
+  lifecycle {
+    ignore_changes = [user_data]
   }
   user_data            = local.head_node_startup_script
   iam_instance_profile = aws_iam_instance_profile.jenkins_fleet.name

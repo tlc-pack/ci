@@ -1,0 +1,163 @@
+{
+  "docsFirstBuild": 118,
+  "docsFirstRevision": "d1ab197f2405e11a8a81bf7460f6991294e2caf2",
+  "tag": "20260705-142349-cfb98e93",
+  "images": {
+    "docker-hub/tlcpackstaging/ci_arm": "sha256:ab5dcad4d15b104d047bfafc2e55a854496b4962a4fcad804be78f1ac52a4226",
+    "docker-hub/tlcpackstaging/ci_cpu": "sha256:340ddf8d76f8d36628acb058f1300f003d721e8d841d04c408974316b0d8ecc8",
+    "docker-hub/tlcpackstaging/ci_gpu": "sha256:5316e5c1fe81af91f079ece4bf7b37da4825f6acf502e48fc02fcb896dd8d239",
+    "docker-hub/tlcpackstaging/ci_wasm": "sha256:3d00bdc71e626d04b5b71fd00e492606a53e86820e9206dd58c26ec7960a0187",
+    "docker-hub/tlcpack/ci-manylinux-cuda13-1": "sha256:659a10db9a04b286b2c02113e081709d7273c38e7a8fd148c8b7ebe7df2be64c"
+  },
+  "files": {
+    "tvm-arm": "5a5f3b3ad84905f084e608744d0497976b37d08826a37561b876375ff2eb9fdd",
+    "tvm-cpu": "f3b2bad2f44c03d3b8ee3e20560e1fecc90d22cdacb9e252947481e79e74462a",
+    "tvm-gpu": "adf439d338b4fd88b5cf8a321265fab4a6e2b065a9860968a77d40b46539406e",
+    "tvm-wasm": "b40d259f040df90424991c3059f2ee3f4c6f3e709011c6c7cc5b0bc7eb003399",
+    "tvm-tirx": "b738827bd8bea0fe208583ed7afb5e64431cb07b475670f7790148f28d6d43ea"
+  },
+  "helpers": {
+    "tvm": "efdb62a95c810feca7674d369caacc4203fc0d44b0782f06d3c6f748e9962848",
+    "tvm-tirx": "0193551e9253a94497b765478e0de2ab05d65e5050a21319032f991abeefe117"
+  },
+  "stages": {
+    "arm.build": {
+      "job": "tvm-arm",
+      "stage": "Build",
+      "threads": [],
+      "label": "ARM-GRAVITON3",
+      "repository": "docker-hub/tlcpackstaging/ci_arm",
+      "read": null,
+      "write": "arm/dist/*.whl"
+    },
+    "cpu.build": {
+      "job": "tvm-cpu",
+      "stage": "Build",
+      "threads": [],
+      "label": "CPU",
+      "repository": "docker-hub/tlcpackstaging/ci_cpu",
+      "read": null,
+      "write": "cpu/dist/*.whl"
+    },
+    "cpu.test": {
+      "job": "tvm-cpu",
+      "stage": "Test",
+      "threads": [
+        "unittest: CPU"
+      ],
+      "label": "CPU",
+      "repository": "docker-hub/tlcpackstaging/ci_cpu",
+      "read": "cpu",
+      "write": null
+    },
+    "gpu.build": {
+      "job": "tvm-gpu",
+      "stage": "Build",
+      "threads": [],
+      "label": "CPU",
+      "repository": "docker-hub/tlcpackstaging/ci_gpu",
+      "read": null,
+      "write": "gpu/dist/*.whl"
+    },
+    "gpu.test": {
+      "job": "tvm-gpu",
+      "stage": "Test",
+      "threads": [
+        "unittest: GPU"
+      ],
+      "label": "GPU",
+      "repository": "docker-hub/tlcpackstaging/ci_gpu",
+      "read": "gpu",
+      "write": null
+    },
+    "gpu.docs": {
+      "job": "tvm-gpu",
+      "stage": "Test",
+      "threads": [
+        "docs: GPU"
+      ],
+      "label": "GPU",
+      "repository": "docker-hub/tlcpackstaging/ci_gpu",
+      "read": "gpu",
+      "write": "docs/*"
+    },
+    "wasm.test": {
+      "job": "tvm-wasm",
+      "stage": "Build",
+      "threads": [],
+      "label": "CPU",
+      "repository": "docker-hub/tlcpackstaging/ci_wasm",
+      "read": null,
+      "write": null
+    },
+    "tirx.arm": {
+      "job": "tvm-tirx",
+      "stage": "BUILD: ARM",
+      "threads": [
+        "ARM"
+      ],
+      "label": "ARM-GRAVITON3",
+      "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
+      "read": null,
+      "write": "arm/dist/*.whl"
+    },
+    "tirx.build": {
+      "job": "tvm-tirx",
+      "stage": "BUILD: GPU",
+      "threads": [
+        "GPU"
+      ],
+      "label": "CPU",
+      "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
+      "read": null,
+      "write": "gpu/dist/*.whl"
+    },
+    "tirx.cpu-test": {
+      "job": "tvm-tirx",
+      "stage": "UT: CPU",
+      "threads": [
+        "UT: CPU",
+        "GPU"
+      ],
+      "label": "CPU",
+      "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
+      "read": "gpu",
+      "write": null
+    },
+    "tirx.gpu-test": {
+      "job": "tvm-tirx",
+      "stage": "UT: GPU",
+      "threads": [
+        "UT: GPU",
+        "GPU"
+      ],
+      "label": "GPU",
+      "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
+      "read": "gpu",
+      "write": null
+    },
+    "tirx.docs": {
+      "job": "tvm-tirx",
+      "stage": "DOCS",
+      "threads": [
+        "DOCS",
+        "GPU"
+      ],
+      "label": "CPU",
+      "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
+      "read": "gpu",
+      "write": "docs/docs.tgz"
+    },
+    "tirx.extra": {
+      "job": "tvm-tirx",
+      "stage": "BUILD: EXTRA",
+      "threads": [
+        "EXTRA"
+      ],
+      "label": "CPU",
+      "repository": "docker-hub/tlcpackstaging/ci_gpu",
+      "read": null,
+      "write": "extra/dist/*.whl"
+    }
+  }
+}

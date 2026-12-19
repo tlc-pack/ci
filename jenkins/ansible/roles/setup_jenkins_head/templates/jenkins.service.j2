@@ -1,11 +1,14 @@
 [Unit]
 Description="TVM Jenkins Service"
 After=docker.service
+RequiresMountsFor=/var/jenkins/persistent_data
 BindsTo=docker.service
 ReloadPropagatedFrom=docker.service
 
 [Service]
 TimeoutStartSec=0
+ExecStartPre=/usr/bin/findmnt -rn -M /var/jenkins/persistent_data -t xfs -O rw
+ExecStartPre=/bin/sh -ec '/usr/bin/docker network inspect jenkins >/dev/null || /usr/bin/docker network create jenkins || /usr/bin/docker network inspect jenkins >/dev/null'
 ExecStart=/usr/bin/docker run --rm --name %N \
                               -p 8080:8080 -p 50000:50000 --mount type=bind,source=/var/jenkins/keys,target=/key \
                               --mount type=bind,source=/var/jenkins/casc,target=/var/jenkins_home/casc \

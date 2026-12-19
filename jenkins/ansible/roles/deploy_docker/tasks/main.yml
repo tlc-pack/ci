@@ -1,3 +1,18 @@
+- name: Read the image configured by prepare_jenkins
+  ansible.builtin.command: systemctl show jenkins.service --property=ExecStart --value
+  register: jenkins_unit
+  changed_when: false
+  check_mode: false
+
+- name: Require the same Jenkins revision before replacing the container
+  ansible.builtin.assert:
+    that:
+      - lookup('env', 'GITHUB_SHA') is match('^[a-f0-9]{40}$')
+      - expected_image in jenkins_unit.stdout.split()
+    fail_msg: Run prepare_jenkins on this revision before deploying.
+  vars:
+    expected_image: "registry.hub.docker.com/{{ lookup('env', 'DOCKERHUB_USERNAME') }}/jenkins:{{ lookup('env', 'GITHUB_SHA') }}"
+
 - name: Log into DockerHub
   docker_login:
     registry: "registry.hub.docker.com"
@@ -25,3 +40,16 @@
     state: restarted
     enabled: yes
     name: jenkins-agent
+
+- name: Wait for the new Jenkins controller
+  ansible.builtin.uri:
+    url: http://localhost:8080/login
+    status_code: [200, 403]
+  register: controller_ready
+  retries: 60
+  delay: 5
+  until: controller_ready.status in [200, 403]
+
+- name: Verify the running container loaded the scheduling hook
+  ansible.builtin.shell: docker logs jenkins 2>&1 | grep -F 'TVM single-use worker scheduling installed' >/dev/null
+  changed_when: false

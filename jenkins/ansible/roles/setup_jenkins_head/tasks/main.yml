@@ -1,5 +1,12 @@
-### Copy over Secrets
+- name: Require credentials used by the fleet and main documentation publisher
+  ansible.builtin.assert:
+    that:
+      - lookup('env', 'JENKINS_PRIV_KEY') | length > 0
+      - lookup('env', 'DOCS_PUSH_TOKEN') | length > 0
+  no_log: true
+
 - name: secrets used by the Jenkins program - Github Client ID
+  no_log: true
   ansible.builtin.lineinfile:
     line: "OAUTH_CLIENT_ID={{ lookup('env', 'OAUTH_CLIENT_ID') }}"
     path: "/var/jenkins/.env"
@@ -10,6 +17,7 @@
     mode: 0600
 
 - name: secrets used by the Jenkins program - Github Client Secret
+  no_log: true
   ansible.builtin.lineinfile:
     line: "OAUTH_CLIENT_SECRET={{ lookup('env', 'OAUTH_CLIENT_SECRET') }}"
     path: "/var/jenkins/.env"
@@ -20,6 +28,7 @@
     mode: 0600
 
 - name: Jenkins Pub/priv Key
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'JENKINS_PRIV_KEY') }}"
     dest: "/var/jenkins/keys/jenkins_tvm_key"
@@ -28,6 +37,7 @@
     mode: 0600
 
 - name: Github App Key
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'JENKINS_READER_APP_KEY') }}"
     dest: "/var/jenkins/keys/github_app_key"
@@ -36,6 +46,7 @@
     mode: 0600
 
 - name: Discord Webhook URL
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'DISCORD_WEBHOOK_URL') }}"
     dest: "/var/jenkins/keys/discord_webhook_url"
@@ -44,6 +55,7 @@
     mode: 0600
 
 - name: Dockerhub tlcpackstaging Key
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'DOCKERHUB_TOKEN_TLCPACKSTAGING') }}"
     dest: "/var/jenkins/keys/dockerhub_tlcpackstaging_key"
@@ -52,6 +64,7 @@
     mode: 0600
 
 - name: Dockerhub tlcpack Key
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'DOCKERHUB_TOKEN_TLCPACK') }}"
     dest: "/var/jenkins/keys/dockerhub-tlcpack-key"
@@ -60,6 +73,7 @@
     mode: 0600
 
 - name: Dockerhub Key
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'JENKINS_TOKEN') }}"
     dest: "/var/jenkins/keys/tvm_bot_token"
@@ -68,6 +82,7 @@
     mode: 0600
 
 - name: Apache Tqchen PAT CI creds
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'TQCHEN_CI_PAT') }}"
     dest: "/var/jenkins/keys/tqchen_ci"
@@ -76,6 +91,7 @@
     mode: 0600
 
 - name: sccache bucket creds
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'SCCACHE_BUCKET') }}"
     dest: "/var/jenkins/keys/sccache_bucket"
@@ -84,6 +100,7 @@
     mode: 0600
 
 - name: docs push token
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'DOCS_PUSH_TOKEN') }}"
     dest: "/var/jenkins/keys/docs-push-token"
@@ -92,6 +109,7 @@
     mode: 0600
 
 - name: aws account id
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'AWS_ACCOUNT_ID') }}"
     dest: "/var/jenkins/keys/aws-account-id"
@@ -100,6 +118,7 @@
     mode: 0600
 
 - name: PyPI API key
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'PYPI_TOKEN') }}"
     dest: "/var/jenkins/keys/pypi-api-token"
@@ -108,6 +127,7 @@
     mode: 0600
 
 - name: test PyPI API key
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('env', 'TEST_PYPI_TOKEN') }}"
     dest: "/var/jenkins/keys/test-pypi-api-token"
@@ -119,14 +139,6 @@
   ansible.builtin.copy:
     src: "{{ lookup('env', 'GITHUB_WORKSPACE') + '/jenkins/docker/' + lookup('env', 'ENVIRONMENT') + '/base_config.yaml' }}"
     dest: "/var/jenkins/casc/base_config.yaml"
-    owner: 1000
-    group: 1000
-    mode: 0600
-
-- name: Fleet configuration for Jenkins
-  ansible.builtin.copy:
-    src: "{{ lookup('env', 'GITHUB_WORKSPACE') + '/jenkins/fleet_config.yaml' }}"
-    dest: "/var/jenkins/casc/fleet_config.yaml"
     owner: 1000
     group: 1000
     mode: 0600
@@ -160,10 +172,6 @@
   ansible.builtin.systemd:
     daemon_reload: yes
 
-- name: create Jenkins Docker network
-  command: docker network create jenkins
-  ignore_errors: yes
-
 - name: Make sure the jenkins systemd service is running
   ansible.builtin.systemd:
     state: started
@@ -184,7 +192,18 @@
     group: 1000
     mode: 0700
 
+- name: Wait for Jenkins to finish loading the startup hook
+  ansible.builtin.uri:
+    url: http://localhost:8080/login
+    status_code: [200, 403]
+  register: controller_ready
+  retries: 60
+  delay: 5
+  until: controller_ready.status in [200, 403]
+
 - name: Reload Jenkins base configuration from disk
+  no_log: true
+  when: not fleet_hook.changed and not fleet_casc.changed
   ansible.builtin.command: 
     argv:
       - /home/ubuntu/reload.sh
