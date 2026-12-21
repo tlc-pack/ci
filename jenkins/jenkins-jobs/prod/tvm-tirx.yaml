@@ -23,8 +23,8 @@
                 - change-request:
                     ignore-target-only-changes: true
                 - named-branches:
-                    - regex-name:
-                        regex: '^(?!.*last-successful).*$'
+                    - exact-name:
+                        name: main
                         case-sensitive: true
     days-to-keep: 1
     script-path: ci/jenkins/jenkinsfile.groovy

@@ -12,10 +12,14 @@ import yaml
 
 
 def check_job_filters():
-    """Keep the quarantined PR excluded without excluding similarly named PRs."""
-    jobs = Path(__file__).resolve().parents[1] / "jenkins-jobs/prod/tvm.yaml"
-    for entry in yaml.safe_load(jobs.read_text()):
-        source = entry["job"]["scm"][0]["github"]
+    """Keep PR discovery and prevent duplicate builds on feature branch pushes."""
+    jobs = Path(__file__).resolve().parents[1] / "jenkins-jobs/prod"
+    sources = {
+        entry["job"]["name"]: entry["job"]["scm"][0]["github"]
+        for repo in ("tvm", "tvm-tirx")
+        for entry in yaml.safe_load((jobs / f"{repo}.yaml").read_text())
+    }
+    for source in sources.values():
         if source["repo"] == "tvm":
             pattern = re.compile(source["head-filter-regex"])
             assert all(pattern.fullmatch(branch) for branch in ("main", "PR-212190"))
@@ -23,6 +27,18 @@ def check_job_filters():
                 pattern.fullmatch("PR-21219" + suffix)
                 for suffix in ("", "-head", "-merge")
             )
+
+    # Jenkins schedules a build if any top-level strategy matches.
+    main_only = {"exact-name": {"name": "main", "case-sensitive": True}}
+    for name in ("arm", "cpu", "docker", "gpu", "wasm", "tirx"):
+        source = sources[f"tvm-{name}"]
+        assert source["discover-pr-origin"] == "current"
+        assert source["discover-pr-forks-strategy"] == "current"
+        assert source["discover-pr-forks-trust"] == "nobody"
+        assert source["build-strategies"] == [
+            {"change-request": {"ignore-target-only-changes": True}},
+            {"named-branches": [main_only]},
+        ], name
 
 
 def main(state_file):

@@ -51,11 +51,9 @@
             build-strategies:
                 - change-request:
                     ignore-target-only-changes: true
-                - regular-branches: true
-                - skip-initial-build: true
                 - named-branches:
-                    - regex-name:
-                        regex: '^(?!.*last-successful).*$'
+                    - exact-name:
+                        name: main
                         case-sensitive: true
     days-to-keep: 90
     script-path: ci/jenkins/generated/arm_jenkinsfile.groovy
@@ -113,11 +111,9 @@
             build-strategies:
                 - change-request:
                     ignore-target-only-changes: true
-                - regular-branches: true
-                - skip-initial-build: true
                 - named-branches:
-                    - regex-name:
-                        regex: '^(?!.*last-successful).*$'
+                    - exact-name:
+                        name: main
                         case-sensitive: true
     days-to-keep: 90
     script-path: ci/jenkins/generated/cpu_jenkinsfile.groovy
@@ -144,11 +140,9 @@
             build-strategies:
                 - change-request:
                     ignore-target-only-changes: true
-                - regular-branches: true
-                - skip-initial-build: true
                 - named-branches:
-                    - regex-name:
-                        regex: '^(?!.*last-successful).*$'
+                    - exact-name:
+                        name: main
                         case-sensitive: true
     days-to-keep: 90
     script-path: ci/jenkins/generated/docker_jenkinsfile.groovy
@@ -175,11 +169,9 @@
             build-strategies:
                 - change-request:
                     ignore-target-only-changes: true
-                - regular-branches: true
-                - skip-initial-build: true
                 - named-branches:
-                    - regex-name:
-                        regex: '^(?!.*last-successful).*$'
+                    - exact-name:
+                        name: main
                         case-sensitive: true
     days-to-keep: 90
     script-path: ci/jenkins/generated/gpu_jenkinsfile.groovy
@@ -330,11 +322,9 @@
             build-strategies:
                 - change-request:
                     ignore-target-only-changes: true
-                - regular-branches: true
-                - skip-initial-build: true
                 - named-branches:
-                    - regex-name:
-                        regex: '^(?!.*last-successful).*$'
+                    - exact-name:
+                        name: main
                         case-sensitive: true
     days-to-keep: 90
     script-path: ci/jenkins/generated/wasm_jenkinsfile.groovy
