@@ -1,0 +1,102 @@
+---
+# Run after a worker AMI change, from a control host with private SSH access.
+# Reuse the existing Jenkins service, image, plugin directory and credentials.
+- name: Activate Terraform worker settings on the existing Jenkins controller
+  hosts: jenkins_head_node
+  become: true
+  pre_tasks:
+    - name: Require a single controller and the matching CI checkout
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - lookup('env', 'GITHUB_WORKSPACE') == repo_root
+      vars:
+        repo_root: "{{ playbook_dir | dirname | dirname }}"
+
+    - name: Read applied settings and verify the source hashes locally
+      ansible.builtin.command: ./scripts/pull_terraform_backend.sh
+      args:
+        chdir: "{{ playbook_dir }}/../../jenkins"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+
+    - name: Check the fleet cutoff and match the running image to systemd
+      ansible.builtin.shell: |
+        set -eu
+        systemctl is-active --quiet jenkins.service
+        stamp=/var/jenkins/fleet-start-ms
+        if [ ! -e "$stamp" ]; then
+          stamp=/root/tvm-controller-fleet-3020/prepared-ms
+        fi
+        grep -Eq '^[1-9][0-9]{12}$' "$stamp"
+        {% raw %}
+        tag=$(docker container inspect -f '{{.Config.Image}}' jenkins)
+        image=$(docker container inspect -f '{{.Image}}' jenkins)
+        test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$image"
+        {% endraw %}
+        unit=$(systemctl show jenkins.service --property=ExecStart --value)
+        printf '%s\n' "$unit" | grep -Fq -- " $tag "
+        printf '%s\n' "$image"
+      register: controller_image
+      changed_when: false
+      check_mode: false
+
+    # The role adopts the original cutoff on its first run. In check mode
+    # the copy is simulated, so the role cannot read the new file back.
+    - name: End the preflight here in check mode
+      ansible.builtin.meta: end_play
+      when: ansible_check_mode
+
+    - name: Require a quiet controller with no busy executors
+      ansible.builtin.shell: |
+        set -eu
+        base=http://127.0.0.1:8080
+        quiet=$(curl --noproxy '*' -fsS -m 10 \
+          "$base/api/json?tree=quietingDown")
+        busy=$(curl --noproxy '*' -fsS -m 10 \
+          "$base/computer/api/json?tree=busyExecutors")
+        printf '%s' "$quiet" | jq -e '.quietingDown == true' >/dev/null
+        printf '%s' "$busy" | jq -e '.busyExecutors == 0' >/dev/null
+      changed_when: false
+
+    - name: Save the existing fleet files together for rollback
+      ansible.builtin.shell: |
+        set -eu
+        umask 077
+        backup=$(mktemp /root/jenkins-fleet-XXXXXXXX.tar)
+        tar -C /var/jenkins -cf "$backup" casc/fleet_config.yaml \
+          home/init.groovy.d/tvm-stage-3020.groovy
+        echo "$backup"
+      register: fleet_backup
+
+    - name: Report the rollback archive on the controller
+      ansible.builtin.debug:
+        var: fleet_backup.stdout
+
+  roles:
+    - role: ../../jenkins/ansible/roles/setup_jenkins_fleet
+
+  post_tasks:
+    - name: Restart only the existing Jenkins service to load the hook
+      ansible.builtin.command: systemctl restart jenkins.service
+
+    - name: Verify the same image loaded the worker hook and finished startup
+      ansible.builtin.shell: |
+        set -eu
+        {% raw %}
+        current=$(docker container inspect \
+          -f '{{.Image}} {{.State.Running}}' jenkins)
+        {% endraw %}
+        test "$current" = "$EXPECTED_IMAGE true"
+        docker logs jenkins 2>&1 |
+          grep -Fq 'TVM single-use worker scheduling installed'
+        docker logs jenkins 2>&1 | grep -Fq 'Jenkins is fully up and running'
+      environment:
+        EXPECTED_IMAGE: "{{ controller_image.stdout }}"
+      register: fleet_ready
+      changed_when: false
+      until: fleet_ready.rc == 0
+      retries: 60
+      delay: 5

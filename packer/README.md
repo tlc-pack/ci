@@ -19,6 +19,13 @@ It runs on Sundays at 00:00 UTC and on pushes to main that change `packer/**`
 or `terraform/fleet/catalog.json`. Check for an active or completed run for
 your revision before starting one manually.
 
+Stock and GPU builders allow up to two hours for each AMI to become available.
+Large Docker caches can make the first snapshot slow. If Packer times out in
+`ImageAvailable`, record the AMI ID and check its state and tags in EC2.
+An ID alone does not confirm that Packer finished tagging the image. If any
+worker family is missing or incomplete, run a fresh build with
+`existing_build` blank. Use the automatic main build if one is already running.
+
 1. For a manual build, select **Actions → packer → Run workflow → main**.
    Leave **existing_build** blank. The workflow uses the existing
    `PACKER_AWS_ACCESS_KEY_ID` and `PACKER_AWS_SECRET_ACCESS_KEY` secrets.
