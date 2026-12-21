@@ -4,8 +4,8 @@ def add = { cl.parseClass(it) }
 add('''package hudson.model
 class Node {enum Mode {EXCLUSIVE}}
 class Queue { static class BuildableItem {long id;def task,assignedLabel} }
-class Computer {def node,delegatedLauncher,channel,online=true,idle=true,acceptingTasks=true}
-class TaskListener {}
+class Computer {def node,delegatedLauncher,channel,online=true,idle=true,acceptingTasks=true,executors=[]}
+class TaskListener {static def NULL=new TaskListener()}
 ''')
 add('''package hudson.model.queue
 abstract class CauseOfBlockage {abstract String getShortDescription()}
@@ -23,6 +23,8 @@ class ComputerListener {
 add('''package hudson
 class AbortException extends IOException {AbortException(String reason){super(reason)}}
 class FilePath {
+    static boolean failAfterDelivery
+    static int sessionWrites
     String path
     def channel
     FilePath(def c,String p){channel=c;path=p}
@@ -30,9 +32,31 @@ class FilePath {
     String readLink(){null}
     boolean exists(){channel.containsKey(path)}
     void chmod(int mode){assert mode==384}
-    void renameTo(def p){channel[p.path]=channel.remove(path)}
+    String getRemote(){path}
+    String readToString(){channel[path]}
+    void delete(){channel.remove(path)}
+    def createTempFile(String p,String s){child(p+'fixture'+s)}
+    void renameTo(def p){
+        assert !p.exists()
+        channel[p.path]=channel.remove(path)
+        if(failAfterDelivery) throw new IOException("delivery interrupted")
+    }
+    def createLauncher(def listener){this}
+    def launch(){this}
+    def cmds(String... args){
+        assert args.toList()==['/usr/bin/mv','-fT','--',path+'/session-fixture.tmp',path+'/credentials']
+        assert channel[args[3]] && channel[args[4]]
+        channel[args[4]]=channel.remove(args[3])
+        this
+    }
+    def quiet(boolean value){assert value;this}
+    int join(){0}
     def child(String n){new FilePath(channel,path+'/'+n)}
-    void write(String text,String encoding){assert encoding=='UTF-8';channel[path]=text}
+    void write(String text,String encoding){
+        assert encoding=='UTF-8'
+        if(path.endsWith('.tmp')) sessionWrites++
+        channel[path]=text
+    }
 }
 ''')
 add('''package hudson.plugins.sshslaves.verifiers
@@ -53,6 +77,7 @@ class ExecutorStepExecution {
 }''')
 add('''package jenkins.util
 class Timer {
+    static long now=1000000L
     static def tick
     static def get(){new Timer()}
     def scheduleWithFixedDelay(def t,def a,def b,def u){tick=t}
@@ -62,6 +87,7 @@ class EC2FleetNode extends hudson.model.Node {
     def cloudName,nodeName,labelString,comp
     def mode=hudson.model.Node.Mode.EXCLUSIVE,maxTotalUses=1,numExecutors=1,usesRemaining=1
     def toComputer(){comp}
+    void decrementUsesRemaining(){assert usesRemaining==1;usesRemaining--}
 }''')
 add('''package com.amazonaws.services.ec2.model
 class DescribeInstancesRequest {def withInstanceIds(String id){this}}
@@ -69,13 +95,15 @@ class GetConsoleOutputRequest {def withInstanceId(String id){this};def withLates
 ''')
 add('''package com.amazonaws.services.securitytoken.model
 class AssumeRoleRequest {
+    String policy
+    Map tags
     def withRoleArn(String r){assert r.endsWith('role/tvm-ci-stage-3020');this}
     def withRoleSessionName(String r){assert r.startsWith('tvm-476-');this}
     def withDurationSeconds(int t){assert t==3600;this}
-    def withPolicy(String p){assert p.contains('tvm/PR-22222/4/cpu/dist/');this}
-    def withTags(def tags){assert tags.size()==2;this}
+    def withPolicy(String p){assert p.contains('tvm/PR-22222/4/cpu/dist/');policy=p;this}
+    def withTags(def t){tags=t.collectEntries{[(it.key):it.value]};this}
 }
-class Tag {def withKey(String v){this};def withValue(String v){this}}
+class Tag {String key,value;def withKey(String v){key=v;this};def withValue(String v){value=v;this}}
 ''')
 def service = { pkg, name->
     add('package com.amazonaws.services.'+pkg+'; class '+name+''' {
@@ -88,13 +116,24 @@ def service = { pkg, name->
 }
 def ec2 = service('ec2', 'AmazonEC2ClientBuilder')
 def sts = service('securitytoken', 'AWSSecurityTokenServiceClientBuilder')
+def clock = cl.loadClass('jenkins.util.Timer')
+def filePath = cl.loadClass('hudson.FilePath')
 def count = 0
+def failSts = true
+def scope
+def duringRequest = {}
 sts.mock = new Expando(assumeRole: { req ->
     count++
-    [credentials:[accessKeyId:'test', secretAccessKey:'fixture', sessionToken:'example']]
+    if(failSts) throw new IOException('STS temporarily unavailable')
+    assert req.tags == [TvmStage:'cpu.build', TvmRun:'tvm/PR-22222/4']
+    if(!scope) scope=req.policy
+    assert req.policy == scope
+    duringRequest()
+    [credentials:[accessKeyId:'test', secretAccessKey:'fixture', sessionToken:'example'+count,
+                  expiration:new Date(clock.now+3600000L)]]
 })
-// Substitute fixture hashes only in the in-memory test copy of the rendered hook.
-def script = new File(args[0]).text
+// Use fixture hashes and a controllable clock only in the in-memory test copy.
+def script = new File(args[0]).text.replace('System.currentTimeMillis()', 'jenkins.util.Timer.now')
 def encoded = (script =~ /new String\('([A-Za-z0-9+\/=]+)'\.decodeBase64/)[0][1]
 def cfg = new groovy.json.JsonSlurperClassic().parseText(new String(encoded.decodeBase64(), 'UTF-8'))
 def sha = { String v->java.security.MessageDigest.getInstance('SHA-256').digest(v.bytes).encodeHex().toString() }
@@ -146,9 +185,11 @@ def comp = cl.loadClass('hudson.model.Computer').newInstance(node:node, delegate
 node.comp = comp
 def item = make(cfg.catalog['cpu.build'], 'PR-22222', '-SPOT', 4)
 item.task.ownerExecutable.result = 'SUCCESS'
-def queue = new Expando(items:[item], scheduleMaintenance: { })
+def cancelled = []
+def queue = new Expando(items:[item], scheduleMaintenance: { },cancel:{ i -> cancelled.add(i) })
+def nodes = [(iid):node]
 cl.loadClass('jenkins.model.Jenkins').instance = new Expando(
-    getNode: { id -> node }, queue:queue, isQuietingDown: { false })
+    getNode: { id -> nodes[id] }, queue:queue, isQuietingDown: { false })
 cl.parseClass(script).newInstance().run()
 def boot = cl.loadClass('hudson.slaves.ComputerListener').hook
 def gate = cl.loadClass('hudson.model.queue.QueueTaskDispatcher').list.first()
@@ -168,15 +209,84 @@ inst.publicIpAddress = null
 boot.preLaunch(comp, null)
 assert ssh.sshHostKeyVerificationStrategy && ssh.prefixStartSlaveCmd.contains('AWS_SHARED_CREDENTIALS_FILE')
 tick.run()
-assert !gate.canTake(node, item) && count == 1 && channel.size() == 4
-assert channel['/run/tvm-stage/credentials'].contains('aws_session_token=example')
+assert count == 1 && channel.size() == 1 && gate.canTake(node,item)
+failSts = false
+tick.run()
+assert count == 1
+clock.now += 30000L
+filePath.failAfterDelivery = true
+tick.run()
+assert count == 2 && gate.canTake(node,item) && !comp.acceptingTasks && node.usesRemaining == 0
+assert channel['/run/tvm-stage/claimed'] == '476' && channel['/run/tvm-stage/credentials']
+filePath.failAfterDelivery = false
+def original = node
+inst.instanceId = 'i-123456789abcdef02'
+node = original.class.newInstance(cloudName:cloud,nodeName:inst.instanceId,labelString:'CPU-SPOT')
+nodes[node.nodeName] = node
+channel = [mock:true]
+comp = comp.class.newInstance(node:node, delegatedLauncher:ssh.class.newInstance(), channel:channel)
+node.comp = comp
+boot.preLaunch(comp,null)
+clock.now += 30000L
+tick.run()
+assert gate.canTake(original,item) && !gate.canTake(node,item) && count == 3 && channel.size() == 4
+def credentials = '/run/tvm-stage/credentials'
+assert channel[credentials].contains('aws_session_token=example3')
+println 'PASS STS backoff, failed delivery retirement and reassignment to a fresh worker'
 item.id = 477L
 assert gate.canTake(node, item)
 item.id = 476L
 node.usesRemaining = 0
 assert gate.canTake(node, item)
+queue.items = []
+comp.idle = false
+comp.acceptingTasks = false
+def unit = [work:item.task,context:[item:item]]
+def executor = [currentExecutable:[parent:item.task],currentWorkUnit:unit]
+comp.executors = [executor]
+// Jenkins changes the running task label to the agent name.
+item.assignedLabel = [name:node.nodeName]
+clock.now += 49*60000L
 tick.run()
-assert count == 1
+assert count == 3
+clock.now += 60000L
+unit.context.item = [id:999L]
+tick.run()
+unit.context.item = item
+executor.currentExecutable = [parent:new Object()]
+tick.run()
+executor.currentExecutable = [parent:item.task]
+item.task.ownerExecutable.execution.script = 'modified'
+tick.run()
+item.task.ownerExecutable.execution.script = 'tvm-cpu'
+assert count == 3
+failSts = true
+tick.run()
+assert count == 4 && channel[credentials].contains('example3')
+failSts = false
+clock.now += 30000L
+tick.run()
+assert count == 5 && channel[credentials].contains('example5') && channel.size()==4
+clock.now += 50*60000L
+tick.run()
+assert count == 6 && channel[credentials].contains('example6')
+clock.now += 50*60000L
+tick.run()
+assert count == 7 && channel[credentials].contains('example7')
+clock.now += 50*60000L
+def writesBeforeCompletion = filePath.sessionWrites
+duringRequest = { comp.executors = [] }
+tick.run()
+assert count == 8 && filePath.sessionWrites == writesBeforeCompletion
+assert channel[credentials].contains('example7') && channel.size()==4
+clock.now += 30000L
+tick.run()
+assert count == 8
+comp.executors = [executor]
+comp.channel = [mock:true]
+tick.run()
+assert count == 8 && comp.channel.size()==1
+println 'PASS renewal scope, task and channel binding, transient outage and completion during renewal'
 println 'PASS boot, key pin, single assignment and reuse rejection'
 
 def router = cl.loadClass('FleetRoutes3020')
@@ -190,6 +300,13 @@ cfg.catalog.each { kind, row->
             def route = router.identify(entry, cfg)
             assert route && route.kind == kind && route.label == row.label + suffix
             assert route.root == (row.job == 'tvm-tirx' ? 'tvm/tvm-tirx/' : 'tvm/') + branch + '/12'
+            run.parent.lastBuild.number = 13
+            if(branch == 'main') {
+                assert router.identify(entry,cfg) == route
+            } else {
+                assert !router.identify(entry,cfg)
+            }
+            run.parent.lastBuild.number = 12
             assert route.policy.size() <= 2048 && !route.policy.contains('__ROOT__')
             run.result = 'SUCCESS'
             assert route == router.identify(entry, cfg)
@@ -240,6 +357,13 @@ assert !router.identify(make(tvmDocs, 'PR-21263', '', 5387), cfg)
 assert !router.identify(make(tvmDocs, 'main', '-SPOT', 5387), cfg)
 assert !router.identify(make(tvmDocs + [threads:['other']], 'main', '', 5387), cfg)
 assert !router.identify(make(tvmDocs + [job:'tvm-tirx'], 'main', '', 5387), cfg)
+def staleDocs = [deploy('main',first),make(tvmDocs,'main','',5387)]
+staleDocs.each { it.task.ownerExecutable.parent.lastBuild.number++ }
+queue.items = staleDocs + [deploy('main',first+1),make(tvmDocs,'main','',5388)]
+queue.items.eachWithIndex { entry,idx -> entry.id = 500L+idx }
+tick.run()
+assert cancelled == staleDocs && count == 8
+println 'PASS overlapping main builds, stale PR rejection and superseded docs cancellation'
 current.task.ownerExecutable.causes = []
 assert !router.identify(current, cfg)
 println "PASS $total build and test routes, retries, main-only TVM and TIRX docs and negative cases"

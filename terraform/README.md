@@ -91,8 +91,18 @@ keys and jobs volume together. A blank XFS volume has no build history.
 
 ## If a job waits
 
+Overlapping main builds can finish their own build and test stages. Only the
+latest main build can start a docs deployment. Jenkins cancels a superseded
+docs queue item, which can mark that older run aborted.
+
+The controller retries failed session requests after 30 seconds. If delivery
+fails after a worker is claimed, Jenkins retires it and retries on a fresh
+worker. For long stages, Jenkins requests a replacement one-hour session ten
+minutes before expiry, only for the same running task, worker and connection.
+Check the controller log for `TVM assignment held` or `TVM renewal failed`.
+
 Compare desired and healthy capacity, suspended processes, Spot availability
-and subnet capacity. Check the Jenkins log for held assignments. Compare
+and subnet capacity. Compare
 `terraform output -json fleet_guard` with the running worker template version
 and the queued job’s label, revision and stage. Check the read-write jobs
 mount and Docker network if the controller fails to start.
