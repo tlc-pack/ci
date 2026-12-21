@@ -1,3 +1,4 @@
+---
 name: prepare_jenkins
 on:
   push:
@@ -7,12 +8,16 @@ on:
       - jenkins/**
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: prepare_jenkins
   cancel-in-progress: true
 
 jobs:
   build_docker:
+    if: github.repository == 'tlc-pack/ci' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -41,7 +46,11 @@ jobs:
           tags: ${{ secrets.DOCKERHUB_USERNAME }}/jenkins:${{ github.sha }}
           context: jenkins/docker
   prepare_head_node:
+    if: github.repository == 'tlc-pack/ci' && github.ref == 'refs/heads/main'
     needs: build_docker
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -57,8 +66,6 @@ jobs:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
       DOCKERHUB_TOKEN_TLCPACKSTAGING: ${{ secrets.DOCKERHUB_TOKEN_TLCPACKSTAGING }}
       DOCKERHUB_TOKEN_TLCPACK: ${{ secrets.DOCKERHUB_TOKEN_TLCPACK }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.TERRAFORM_AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.TERRAFORM_AWS_SECRET_ACCESS_KEY }}
       TQCHEN_CI_PAT: ${{ secrets.TQCHEN_CI_PAT }}
       SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
       DOCS_PUSH_TOKEN: ${{ secrets.DOCS_PUSH_TOKEN }}
@@ -66,11 +73,26 @@ jobs:
       PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
       TEST_PYPI_TOKEN: ${{ secrets.TEST_PYPI_TOKEN }}
     steps:
-      -
-        name: Pull repository
-        uses: actions/checkout@v4
-      -
-        name: Pull Terraform state
+      - name: Pull repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Authenticate for the production state read
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        id: state
+        with:
+          aws-region: us-west-2
+          allowed-account-ids: '477529581014'
+          role-to-assume: arn:aws:iam::477529581014:role/tvm-ci-jenkins-state
+          role-session-name: prepare-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 900
+          output-credentials: true
+          output-env-credentials: false
+      - name: Pull Terraform state
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.state.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.state.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.state.outputs.aws-session-token }}
         run: ./scripts/pull_terraform_backend.sh
       -
         name: Source common environment variables to be used in ansible playbook

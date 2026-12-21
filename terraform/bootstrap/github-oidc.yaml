@@ -1,0 +1,236 @@
+---
+AWSTemplateFormatVersion: '2010-09-09'
+Description: GitHub Actions access for tlc-pack/ci in tvm-ci-prod
+Parameters:
+  EnableDeployment:
+    Description: Enable only after protecting the tvm-ci-production environment
+    Type: String
+    Default: 'no'
+    AllowedValues: ['no', 'yes']
+Conditions:
+  DeployEnabled:
+    Fn::Equals: [{Ref: EnableDeployment}, 'yes']
+
+Resources:
+  GitHub:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  JenkinsState:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: tvm-ci-jenkins-state
+      ManagedPolicyArns:
+        - Ref: ReadState
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: {Ref: GitHub}
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:repository_id: '437998984'
+                token.actions.githubusercontent.com:repository_owner_id: '66984436'
+                token.actions.githubusercontent.com:ref: refs/heads/main
+                token.actions.githubusercontent.com:workflow: prepare_jenkins
+                token.actions.githubusercontent.com:sub:
+                  - repo:tlc-pack/ci:ref:refs/heads/main
+                  - repo:tlc-pack@66984436/ci@437998984:ref:refs/heads/main
+
+  Plan:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: tvm-ci-terraform-plan
+      ManagedPolicyArns:
+        - Ref: ReadState
+        - Ref: ListWorkspaces
+        - Ref: ReadInfrastructure
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: {Ref: GitHub}
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:repository_id: '437998984'
+                token.actions.githubusercontent.com:repository_owner_id: '66984436'
+                token.actions.githubusercontent.com:ref: refs/heads/main
+                token.actions.githubusercontent.com:workflow: terraform apply
+                token.actions.githubusercontent.com:sub:
+                  - repo:tlc-pack/ci:environment:tvm-ci-plan
+                  - repo:tlc-pack@66984436/ci@437998984:environment:tvm-ci-plan
+
+  Deploy:
+    Type: AWS::IAM::Role
+    Condition: DeployEnabled
+    Properties:
+      RoleName: tvm-ci-terraform-deploy
+      ManagedPolicyArns:
+        - Ref: ReadState
+        - Ref: ListWorkspaces
+        - Ref: DeploymentAccess
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: {Ref: GitHub}
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:repository_id: '437998984'
+                token.actions.githubusercontent.com:repository_owner_id: '66984436'
+                token.actions.githubusercontent.com:ref: refs/heads/main
+                token.actions.githubusercontent.com:workflow: terraform apply
+                token.actions.githubusercontent.com:sub:
+                  - repo:tlc-pack/ci:environment:tvm-ci-production
+                  - repo:tlc-pack@66984436/ci@437998984:environment:tvm-ci-production
+
+  ReadState:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource: arn:aws:s3:::tvm-ci-terraform-state-new/env:/tvm-ci-prod/tfstate
+
+  ListWorkspaces:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: arn:aws:s3:::tvm-ci-terraform-state-new
+            Condition:
+              StringEquals:
+                s3:prefix: 'env:/'
+
+  DeploymentAccess:
+    Type: AWS::IAM::ManagedPolicy
+    Condition: DeployEnabled
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource: arn:aws:s3:::tvm-ci-terraform-state-new/env:/tvm-ci-prod/tfstate
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Resource: arn:aws:iam::477529581014:role/Administrator
+
+  # Refresh the existing resources without assuming the deployment role.
+  ReadInfrastructure:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - ec2:DescribeAddresses
+              - ec2:DescribeImages
+              - ec2:DescribeInstanceAttribute
+              - ec2:DescribeInstanceCreditSpecifications
+              - ec2:DescribeInstanceTypes
+              - ec2:DescribeInstances
+              - ec2:DescribeKeyPairs
+              - ec2:DescribeLaunchTemplates
+              - ec2:DescribeLaunchTemplateVersions
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeRouteTables
+              - ec2:DescribeSecurityGroups
+              - ec2:DescribeSubnets
+              - ec2:DescribeTags
+              - ec2:DescribeVolumes
+              - ec2:DescribeVolumesModifications
+              - ec2:DescribeVpcAttribute
+              - ec2:DescribeVpcs
+              - autoscaling:DescribeAutoScalingGroups
+              - autoscaling:DescribeLoadBalancers
+              - autoscaling:DescribeLoadBalancerTargetGroups
+              - autoscaling:DescribeWarmPool
+              - elasticloadbalancing:DescribeListeners
+              - elasticloadbalancing:DescribeLoadBalancerAttributes
+              - elasticloadbalancing:DescribeLoadBalancers
+              - elasticloadbalancing:DescribeTags
+              - elasticloadbalancing:DescribeTargetGroupAttributes
+              - elasticloadbalancing:DescribeTargetGroups
+              - elasticloadbalancing:DescribeTargetHealth
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: us-west-2
+          - Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:GetRolePolicy
+              - iam:ListAttachedRolePolicies
+              - iam:ListRolePolicies
+              - iam:ListInstanceProfilesForRole
+            Resource:
+              - arn:aws:iam::477529581014:role/jenkins_fleet_role
+              - arn:aws:iam::477529581014:role/tvm-ci-cpu-small-prepare-cyops3020
+              - arn:aws:iam::477529581014:role/tvm-ci-stage-3020
+              - arn:aws:iam::477529581014:role/tvm_bot_lambda
+          - Effect: Allow
+            Action: iam:GetInstanceProfile
+            Resource:
+              - arn:aws:iam::477529581014:instance-profile/jenkins-fleet-profile
+              - arn:aws:iam::477529581014:instance-profile/tvm-ci-cpu-small-prepare-cyops3020
+          - Effect: Allow
+            Action:
+              - s3:ListBucket
+              - s3:GetBucketAcl
+              - s3:GetBucketCORS
+              - s3:GetBucketLocation
+              - s3:GetBucketLogging
+              - s3:GetBucketObjectLockConfiguration
+              - s3:GetBucketPolicy
+              - s3:GetBucketRequestPayment
+              - s3:GetBucketTagging
+              - s3:GetBucketVersioning
+              - s3:GetBucketWebsite
+              - s3:GetAccelerateConfiguration
+              - s3:GetEncryptionConfiguration
+              - s3:GetLifecycleConfiguration
+              - s3:GetReplicationConfiguration
+            Resource:
+              - arn:aws:s3:::tvm-jenkins-artifacts-prod
+              - arn:aws:s3:::tvm-sccache-prod
+          - Effect: Allow
+            Action:
+              - ecr:DescribeRepositories
+              - ecr:GetLifecyclePolicy
+              - ecr:ListTagsForResource
+            Resource: arn:aws:ecr:us-west-2:477529581014:repository/ci_*
+          - Effect: Allow
+            Action:
+              - acm:DescribeCertificate
+              - acm:ListTagsForCertificate
+            Resource: arn:aws:acm:us-west-2:477529581014:certificate/*
+          - Effect: Allow
+            Action:
+              - lambda:GetFunction
+              - lambda:GetFunctionCodeSigningConfig
+              - lambda:GetFunctionConcurrency
+              - lambda:GetPolicy
+              - lambda:ListTags
+              - lambda:ListVersionsByFunction
+            Resource: arn:aws:lambda:us-west-2:477529581014:function:tvm_bot
+          - Effect: Allow
+            Action: apigateway:GET
+            Resource: arn:aws:apigateway:us-west-2::/restapis/*

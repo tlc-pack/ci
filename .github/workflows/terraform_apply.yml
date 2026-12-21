@@ -33,6 +33,10 @@ concurrency:
 jobs:
   production:
     if: github.repository == 'tlc-pack/ci' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ (inputs.operation == 'apply' || inputs.operation == 'import') && 'tvm-ci-production' || 'tvm-ci-plan' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -70,11 +74,17 @@ jobs:
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
             [[ "$REVIEW_ID" =~ ^[0-9a-f]{64}$ ]]
           fi
+      - name: Authenticate to the production backend with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: us-west-2
+          allowed-account-ids: '477529581014'
+          role-to-assume: arn:aws:iam::477529581014:role/tvm-ci-terraform-${{ (inputs.operation == 'apply' || inputs.operation == 'import') && 'deploy' || 'plan' }}
+          role-session-name: terraform-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Run selected production operation
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.TERRAFORM_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.TERRAFORM_AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: us-west-2
+          TF_WORKSPACE: tvm-ci-prod
+          TF_VAR_plan_with_caller: ${{ inputs.operation != 'apply' && inputs.operation != 'import' }}
           TF_VAR_tvm_bot_webhook_secret: ${{ secrets.TVM_BOT_WEBHOOK_SECRET }}
           TF_VAR_tvm_bot_github_token: ${{ secrets.TVM_BOT_GITHUB_TOKEN }}
           REVIEW_ID: ${{ inputs.review_id }}
@@ -85,7 +95,6 @@ jobs:
           set -euo pipefail
           umask 077
           terraform init -input=false
-          terraform workspace select tvm-ci-prod
           case "$OPERATION" in
             preview-import) ./scripts/adopt_fleet.sh --preview ;;
             import) ./scripts/adopt_fleet.sh --import ;;

@@ -9,7 +9,7 @@ terraform {
   required_providers {
     aws = "~> 3.73.0"
     archive = {
-      source = "hashicorp/archive"
+      source  = "hashicorp/archive"
       version = "2.3.0"
     }
   }
@@ -22,8 +22,13 @@ terraform {
 }
 
 provider "aws" {
-  assume_role {
-    role_arn = var.account_role_arn
+  # GitHub previews use their own read-only credentials. Only the protected
+  # deployment role can assume the existing production role.
+  dynamic "assume_role" {
+    for_each = var.plan_with_caller ? [] : [var.account_role_arn]
+    content {
+      role_arn = assume_role.value
+    }
   }
   region = var.aws_default_region
 }
