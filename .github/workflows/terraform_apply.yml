@@ -1,47 +1,80 @@
+---
 name: terraform apply
+
 on:
   push:
-    branches:
-      - main
-    paths:
-      - terraform/**
+    branches: [main]
+    paths: ['terraform/**']
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Production operation (pushes only plan)
+        type: choice
+        options: [plan, preview-import, import, apply]
+        default: plan
+      review_id:
+        description: Review ID for import or apply
+        type: string
+      controller_id:
+        description: Existing controller instance ID (preview-import and import)
+        type: string
+      stage_sg_id:
+        description: Private stage SG ID (preview-import and import)
+        type: string
+
+permissions:
+  contents: read
 
 concurrency:
   group: terraform_apply
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  apply:
-    runs-on: ubuntu-latest
-    env:
-      AWS_ACCESS_KEY_ID: ${{ secrets.TERRAFORM_AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.TERRAFORM_AWS_SECRET_ACCESS_KEY }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TF_VAR_tvm_bot_webhook_secret: ${{ secrets.TVM_BOT_WEBHOOK_SECRET }}
-      TF_VAR_tvm_bot_github_token: ${{ secrets.TVM_BOT_GITHUB_TOKEN }}
-      TF_VAR_tvm_bot_repo: tvm
-      TF_VAR_tvm_bot_owner: apache
+  production:
+    if: github.repository == 'tlc-pack/ci' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     defaults:
       run:
-        working-directory: ./terraform
+        working-directory: terraform
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Terraform Apply
-        if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
-        uses: dflook/terraform-apply@e1c1b7e1d0eed8bda30338e54ff3cd6790a6f35b #v1.25.1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          var_file: |
-            terraform/vars/tvm-ci-prod.auto.tfvars
-          workspace: tvm-ci-prod
-          path: ./terraform
-      - name: Terraform Apply (workflow dispatch)
-        if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
-        uses: dflook/terraform-apply@e1c1b7e1d0eed8bda30338e54ff3cd6790a6f35b #v1.25.1
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
         with:
-          var_file: |
-            terraform/vars/tvm-ci-prod.auto.tfvars
-          workspace: tvm-ci-prod
-          path: ./terraform
-          auto_approve: true
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+      - name: Check revision before accessing production
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation || 'plan' }}
+        run: |
+          echo "Production $OPERATION at $GITHUB_SHA"
+          ref="repos/$GITHUB_REPOSITORY/git/ref/heads/main"
+          [[ $(gh api "$ref" --jq .object.sha) == "$GITHUB_SHA" ]]
+          if [[ "$OPERATION" == import || "$OPERATION" == apply ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          fi
+      - name: Run selected production operation
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TERRAFORM_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TERRAFORM_AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: us-west-2
+          TF_VAR_tvm_bot_webhook_secret: ${{ secrets.TVM_BOT_WEBHOOK_SECRET }}
+          TF_VAR_tvm_bot_github_token: ${{ secrets.TVM_BOT_GITHUB_TOKEN }}
+          REVIEW_ID: ${{ inputs.review_id }}
+          TVM_CONTROLLER_ID: ${{ inputs.controller_id }}
+          TVM_STAGE_SG_ID: ${{ inputs.stage_sg_id }}
+          OPERATION: ${{ inputs.operation || 'plan' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          terraform init -input=false
+          terraform workspace select tvm-ci-prod
+          case "$OPERATION" in
+            preview-import) ./scripts/adopt_fleet.sh --preview ;;
+            import) ./scripts/adopt_fleet.sh --import ;;
+            plan|apply) ./scripts/production_plan.sh "$OPERATION" ;;
+            *) exit 1 ;;
+          esac

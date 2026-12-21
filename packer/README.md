@@ -36,9 +36,9 @@ your revision before starting one manually.
    Review the three AMI IDs in `terraform/vars/tvm-ci-prod.auto.tfvars`
    in a separate PR. Building images leaves running groups unchanged.
 4. Follow the [fleet rollout](../terraform/README.md) for Terraform, Jenkins preparation
-   and deployment at the same revision. **Before the first merge touching
-   Terraform**, adopt the recovered resources as documented there. A push
-   to main under Terraform triggers the apply workflow.
+   and deployment at the same revision. The first production apply requires
+   adoption of the recovered resources. A push under Terraform runs a plan.
+   Import and apply are separate manual operations.
 
 For local template and cache tests run `packer/scripts/validate.sh` from
 the repository root with Packer 1.16.3, Bash and Python 3.9+. This installs

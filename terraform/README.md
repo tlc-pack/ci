@@ -25,45 +25,45 @@ workflow](../packer/README.md) for building and selecting new worker AMIs.
 
 ## One-time adoption of existing resources
 
-**Import before the first merge that changes Terraform.** A push to main
-under `terraform/` triggers the apply workflow. Pause competing changes,
-confirm a restorable state version and use the same backend, role and
-`TF_VAR_*` inputs as [terraform apply](../.github/workflows/terraform_apply.yml).
-Keep credentials, state and plans out of Git.
+Pull requests run Terraform validation and mock tests without production credentials.
+The [terraform apply workflow](../.github/workflows/terraform_apply.yml) runs a
+**plan only** on pushes to main under `terraform/`. Only a manual run on the
+current upstream main can import or apply. Until this workflow lands, the old
+workflow still handles main pushes. Merge the workflow change together with the
+fleet configuration, or update the workflow first.
 
-In EC2, verify the production controller and the `tvm-ci-stage-private-3020`
-security group in the [production VPC](vars/tvm-ci-prod.auto.tfvars).
-From the repository root, enter their IDs locally and preview the import.
+For the recovered account, pause concurrent Terraform changes and verify a
+restorable state version for the `tvm-ci-prod` workspace. Confirm the original
+controller instance ID and the security group ID for `tvm-ci-stage-private-3020`
+in the [production VPC](vars/tvm-ci-prod.auto.tfvars). Keep state, credentials
+and complete plans private.
 
-```bash
-cd terraform
-terraform init
-terraform workspace select tvm-ci-prod
-read -rp 'Controller instance ID: ' TVM_CONTROLLER_ID
-read -rp 'Private stage security group ID: ' TVM_STAGE_SG_ID
-export TVM_CONTROLLER_ID TVM_STAGE_SG_ID
-./scripts/adopt_fleet.sh
-```
+1. Select **Actions → terraform apply → Run workflow → main → preview-import**.
+   Enter the controller and security group IDs. Check the two roles, one
+   instance profile, four inline policies and one security group. Already
+   managed resources are skipped. If everything is managed, go to **plan**.
+2. Select **import** with the same IDs and the import review ID printed by
+   the preview. It imports only missing bindings into state. It never applies
+   the preview plan. After a partial failure, repeat the preview before retrying.
+3. Run **plan** on the same revision. The first automatic plan may have stopped
+   on missing bindings. Review the resource addresses, actions and changed fields.
+   For a full private review, use Terraform 1.9.8 with the same backend, AWS
+   credentials and `TF_VAR_*` inputs as the workflow. From `terraform/`, run
+   `terraform init`, `terraform workspace select tvm-ci-prod` and
+   `terraform plan -var-file=vars/tvm-ci-prod.auto.tfvars`.
 
-Check the two roles, one instance profile, four inline policies and one
-security group. Import only missing bindings and review the plan.
-
-```bash
-./scripts/adopt_fleet.sh --import
-terraform plan -var-file=vars/tvm-ci-prod.auto.tfvars
-```
-
-Skip import for a new account. Review account, VPC, private subnet NAT and DNS,
-keys, AMIs, ECR cache, backend and docs build numbers before provisioning.
-Restore Jenkins home, encryption keys and jobs volume together. The bootstrap
-mounts the separate XFS jobs disk. A blank disk has no build history.
+For a new account, use a separate bootstrap plan with the correct backend,
+VPC, subnets, keys, AMIs, ECR cache and docs build numbers. The production
+workflow expects the recovered fleet to exist. Restore Jenkins home, encryption
+keys and jobs volume together. A blank XFS volume has no build history.
 
 ## Deploy or update
 
-1. Review the plan before [Terraform apply](../.github/workflows/terraform_apply.yml).
-   Stop on unexpected controller or disk replacement, access changes, or
-   capacity changes. CPU-Small-Spot’s maximum of 200 matches production.
-   Terraform preserves existing scaling holds. Keep retained workers detached.
+1. Review the **plan** for unexpected IAM, capacity, controller or disk changes.
+   Select **apply** on main and provide the plan review ID. This recomputes
+   the plan and checks the revision and changes before applying that saved plan.
+   Replan on mismatch. Deletions and replacements require separate review.
+   Preserve scaling holds and keep retained workers detached.
 2. Run [prepare_jenkins](../.github/workflows/jenkins_prepare.yml) after apply,
    including for Terraform-only changes. Rerun it if automatic preparation
    started against stale state. It builds the controller image and stages the
