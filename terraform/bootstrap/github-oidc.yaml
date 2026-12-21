@@ -180,8 +180,8 @@ Resources:
               - iam:GetRolePolicy
               - iam:ListAttachedRolePolicies
               - iam:ListRolePolicies
-              - iam:ListInstanceProfilesForRole
             Resource:
+              - arn:aws:iam::477529581014:role/autoscalers_role
               - arn:aws:iam::477529581014:role/jenkins_fleet_role
               - arn:aws:iam::477529581014:role/tvm-ci-cpu-small-prepare-cyops3020
               - arn:aws:iam::477529581014:role/tvm-ci-stage-3020
@@ -189,6 +189,7 @@ Resources:
           - Effect: Allow
             Action: iam:GetInstanceProfile
             Resource:
+              - arn:aws:iam::477529581014:instance-profile/autoscalers_instance_profile
               - arn:aws:iam::477529581014:instance-profile/jenkins-fleet-profile
               - arn:aws:iam::477529581014:instance-profile/tvm-ci-cpu-small-prepare-cyops3020
           - Effect: Allow

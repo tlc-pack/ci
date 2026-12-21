@@ -22,10 +22,13 @@ jq -e -r '
     [.resource_changes[] | select(.mode=="managed" and .change.actions!=["no-op"])] as $changes |
     ($changes[] | .change as $c |
         [($c.before // {}), ($c.after // {}), ($c.after_unknown // {})] as $values |
+        # Terraform includes empty collections for fully known nested blocks.
         ([$values[] | keys[]] | unique | map(. as $k |
-            select($values[0][$k] != $values[1][$k] or $values[2][$k]))) as $fields |
+            if any($values[2][$k] | ..; . == true) then $k + " (unknown)"
+            elif $values[0][$k] != $values[1][$k] then $k
+            else empty end)) as $fields |
         [.address, ($c.actions | join("/")), ($fields | join(","))] | @tsv),
-    (.output_changes | to_entries[] | select(.value.actions!=["no-op"]) | "Output: " + .key),
+    (.output_changes // {} | to_entries[] | select(.value.actions!=["no-op"]) | "Output: " + .key),
     "Managed resources changing: \($changes|length)",
     (if any($changes[]; .change.actions | index("delete")) then
         error("Deletion or replacement requires separate review")
