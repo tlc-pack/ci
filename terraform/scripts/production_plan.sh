@@ -10,8 +10,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 plan="$work/plan"
 terraform plan -input=false -lock-timeout=60s -var-file=vars/tvm-ci-prod.auto.tfvars \
-    -out="$plan" >"$work/log" 2>&1 ||
-    { echo "Plan failed. Inspect the plan privately in the production workspace." >&2; exit 1; }
+	-out="$plan" >"$work/log" 2>&1 ||
+	{
+		echo "Plan failed. Inspect the plan privately in the production workspace." >&2
+		exit 1
+	}
 
 # Report changed fields only. A replacement also contains a delete operation.
 terraform show -json "$plan" >"$work/changes.json"
@@ -33,18 +36,24 @@ jq -e -r '
 
 # Ignore timestamps and autoscaler drift outside Terraform's managed changes.
 review=$(
-    {
-        echo "apply ${GITHUB_SHA:-$(git rev-parse HEAD)}"
-        jq -cS '[.resource_changes[] | select(.mode=="managed" and .change.actions!=["no-op"])] |
+	{
+		echo "apply ${GITHUB_SHA:-$(git rev-parse HEAD)}"
+		jq -cS '[.resource_changes[] | select(.mode=="managed" and .change.actions!=["no-op"])] |
             sort_by(.address)' "$work/changes.json"
-        jq -cS '.output_changes' "$work/changes.json"
-    } | sha256sum
+		jq -cS '.output_changes' "$work/changes.json"
+	} | sha256sum
 )
 echo "Plan review ID ${review%% *}"
 if [[ $mode == apply ]]; then
-    [[ ${REVIEW_ID:-} == "${review%% *}" ]] ||
-        { echo "Plan changed or review ID missing. Review a new plan." >&2; exit 1; }
-    terraform apply -input=false -lock-timeout=60s "$plan" >"$work/log" 2>&1 ||
-        { echo "Apply failed. Review state and plan again before retrying." >&2; exit 1; }
-    echo "Applied the production plan."
+	[[ ${REVIEW_ID:-} == "${review%% *}" ]] ||
+		{
+			echo "Plan changed or review ID missing. Review a new plan." >&2
+			exit 1
+		}
+	terraform apply -input=false -lock-timeout=60s "$plan" >"$work/log" 2>&1 ||
+		{
+			echo "Apply failed. Review state and plan again before retrying." >&2
+			exit 1
+		}
+	echo "Applied the production plan."
 fi

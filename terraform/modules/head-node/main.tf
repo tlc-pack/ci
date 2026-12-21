@@ -1,3 +1,7 @@
+terraform {
+  required_version = ">= 1.1.9, < 2.0.0"
+}
+
 locals {
   head_node_startup_script = templatefile("${path.module}/templates/head_node_startup_script.sh.tpl", {
     volume_serial = replace(aws_ebs_volume.jobs_storage.id, "-", "")

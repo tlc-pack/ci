@@ -35,7 +35,7 @@ jobs:
       AWS_PAGER: ""
       CHECKPOINT_DISABLE: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Select one AMI build ID
@@ -46,7 +46,7 @@ jobs:
           [[ "$id" =~ ^[0-9]{14}$ ]] || { echo 'Invalid UTC build ID'; exit 1; }
           echo "PKR_VAR_buildtime=$id" >> "$GITHUB_ENV"
           echo "### Worker AMI build ID $id" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: hashicorp/setup-packer@v3
+      - uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3
         if: inputs.existing_build == ''
         with:
           version: '1.16.3'
@@ -92,7 +92,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "AMI_PATCH=$patch" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: env.AMI_PATCH != ''
         with:
           name: fleet-amis-${{ github.run_id }}-${{ github.run_attempt }}

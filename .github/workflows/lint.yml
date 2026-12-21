@@ -29,11 +29,40 @@ jobs:
           ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false
           DEFAULT_BRANCH: main
           VALIDATE_ALL_CODEBASE: false
+          # These always scan the full repository. Keep them in a separate job.
+          VALIDATE_CHECKOV: false
+          VALIDATE_TRIVY: false
           VALIDATE_NATURAL_LANGUAGE: false
           VALIDATE_ANSIBLE: false
-          VALIDATE_BASH: false
           VALIDATE_MARKDOWN: false
           VALIDATE_HTML: false
           VALIDATE_JSCPD: false
           VALIDATE_PYTHON_ISORT: false
-          FILTER_REGEX_EXCLUDE: '(^|/)monitoring/.*'
+          # Use Black for Python formatting, Ruff for diagnostics and yamllint
+          # for Jenkins YAML. Biome scans unrelated HTML templates even on PRs.
+          VALIDATE_PYTHON_RUFF_FORMAT: false
+          VALIDATE_YAML_PRETTIER: false
+          VALIDATE_MARKDOWN_PRETTIER: false
+          VALIDATE_BIOME_FORMAT: false
+          VALIDATE_BIOME_LINT: false
+          # Terraform renders these fragments as user data. Only check
+          # standalone shell scripts for executable permissions and formatting.
+          FILTER_REGEX_EXCLUDE: '(^|/)(monitoring/.*|terraform/(fleet/(docker-guard\.sh|worker\.sh\.tftpl)|modules/head-node/templates/head_node_startup_script\.sh\.tpl))$'
+
+  security:
+    name: Repository security scans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run Checkov and Trivy
+        uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854
+        env:
+          MULTI_STATUS: false
+          ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false
+          DEFAULT_BRANCH: main
+          VALIDATE_CHECKOV: true
+          VALIDATE_TRIVY: true

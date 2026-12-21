@@ -40,12 +40,14 @@ resource "aws_security_group" "stage" {
   vpc_id      = var.vpc_id
   tags        = local.recovery_tags
   ingress {
+    description = "Jenkins controller SSH to single-use workers"
     protocol    = "tcp"
     from_port   = 22
     to_port     = 22
     cidr_blocks = ["${local.controller.private_ip}/32"]
   }
   egress {
+    description = "Worker access to registries, source and build dependencies via NAT"
     protocol    = "-1"
     from_port   = 0
     to_port     = 0

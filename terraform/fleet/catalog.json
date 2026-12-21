@@ -42,9 +42,7 @@
     "cpu.test": {
       "job": "tvm-cpu",
       "stage": "Test",
-      "threads": [
-        "unittest: CPU"
-      ],
+      "threads": ["unittest: CPU"],
       "label": "CPU",
       "repository": "docker-hub/tlcpackstaging/ci_cpu",
       "read": "cpu",
@@ -62,9 +60,7 @@
     "gpu.test": {
       "job": "tvm-gpu",
       "stage": "Test",
-      "threads": [
-        "unittest: GPU"
-      ],
+      "threads": ["unittest: GPU"],
       "label": "GPU",
       "repository": "docker-hub/tlcpackstaging/ci_gpu",
       "read": "gpu",
@@ -73,9 +69,7 @@
     "gpu.docs": {
       "job": "tvm-gpu",
       "stage": "Test",
-      "threads": [
-        "docs: GPU"
-      ],
+      "threads": ["docs: GPU"],
       "label": "GPU",
       "repository": "docker-hub/tlcpackstaging/ci_gpu",
       "read": "gpu",
@@ -93,9 +87,7 @@
     "tirx.arm": {
       "job": "tvm-tirx",
       "stage": "BUILD: ARM",
-      "threads": [
-        "ARM"
-      ],
+      "threads": ["ARM"],
       "label": "ARM-GRAVITON3",
       "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
       "read": null,
@@ -104,9 +96,7 @@
     "tirx.build": {
       "job": "tvm-tirx",
       "stage": "BUILD: GPU",
-      "threads": [
-        "GPU"
-      ],
+      "threads": ["GPU"],
       "label": "CPU",
       "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
       "read": null,
@@ -115,10 +105,7 @@
     "tirx.cpu-test": {
       "job": "tvm-tirx",
       "stage": "UT: CPU",
-      "threads": [
-        "UT: CPU",
-        "GPU"
-      ],
+      "threads": ["UT: CPU", "GPU"],
       "label": "CPU",
       "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
       "read": "gpu",
@@ -127,10 +114,7 @@
     "tirx.gpu-test": {
       "job": "tvm-tirx",
       "stage": "UT: GPU",
-      "threads": [
-        "UT: GPU",
-        "GPU"
-      ],
+      "threads": ["UT: GPU", "GPU"],
       "label": "GPU",
       "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
       "read": "gpu",
@@ -139,10 +123,7 @@
     "tirx.docs": {
       "job": "tvm-tirx",
       "stage": "DOCS",
-      "threads": [
-        "DOCS",
-        "GPU"
-      ],
+      "threads": ["DOCS", "GPU"],
       "label": "CPU",
       "repository": "docker-hub/tlcpack/ci-manylinux-cuda13-1",
       "read": "gpu",
@@ -151,9 +132,7 @@
     "tirx.extra": {
       "job": "tvm-tirx",
       "stage": "BUILD: EXTRA",
-      "threads": [
-        "EXTRA"
-      ],
+      "threads": ["EXTRA"],
       "label": "CPU",
       "repository": "docker-hub/tlcpackstaging/ci_gpu",
       "read": null,

@@ -1,3 +1,7 @@
+terraform {
+  required_version = ">= 1.1.9, < 2.0.0"
+}
+
 locals {
   stock_startup = templatefile("${path.module}/templates/autoscaler_startup_script.sh.tpl", {
     jenkins_pub_key          = var.jenkins_pub_key

@@ -1,13 +1,12 @@
 """Validate AMI selection, Terraform patch scope and cache pins without AWS."""
 
 import os
-from pathlib import Path
 import platform
 import runpy
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 amis = runpy.run_path(str(SCRIPTS / "fleet_amis.py"))
@@ -15,6 +14,8 @@ BUILD = "20261218100000"
 
 
 class FleetAMIs(unittest.TestCase):
+    """Check AMI pin selection and cache integrity."""
+
     def setUp(self):
         self.images = [
             {
@@ -27,7 +28,10 @@ class FleetAMIs(unittest.TestCase):
                 "RootDeviceType": "ebs",
                 "RootDeviceName": "/dev/sda1",
                 "BlockDeviceMappings": [
-                    {"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 100, "Encrypted": True}}
+                    {
+                        "DeviceName": "/dev/sda1",
+                        "Ebs": {"VolumeSize": 100, "Encrypted": True},
+                    }
                 ],
                 "Tags": [
                     {"Key": "image_family", "Value": family},
@@ -38,15 +42,19 @@ class FleetAMIs(unittest.TestCase):
         ]
 
     def test_only_updates_worker_pins(self):
+        """Preserve the rest of the production variables."""
         pins = amis["select"](self.images[::-1], BUILD)
         original = (amis["ROOT"] / amis["VARS"]).read_text()
         patch = amis["pin_patch"](original, pins)
         changed = [line for line in patch.splitlines() if line.startswith(("+ ", "- "))]
         self.assertEqual(len(changed), 6)
         for key, value in pins.items():
-            self.assertTrue(any(line.startswith("+  " + key) and value in line for line in changed))
+            self.assertTrue(
+                any(line.startswith("+  " + key) and value in line for line in changed)
+            )
 
     def test_rejects_incomplete_or_ambiguous_build(self):
+        """Reject missing or duplicate image families."""
         for images in [self.images[:2], self.images + self.images[:1]]:
             with self.assertRaises(ValueError):
                 amis["select"](images, BUILD)
@@ -54,12 +62,19 @@ class FleetAMIs(unittest.TestCase):
             amis["select"](self.images, "20261218100100")
 
     def test_rejects_unexpected_cache_or_image(self):
+        """Reject unexpected image attributes and cache digests."""
         for field, value in (
-            ("State", "pending"), ("Public", True), ("OwnerId", "000000000000"),
-            ("Architecture", "arm64"), ("ImageId", "ami-bad"), ("Tags", []),
+            ("State", "pending"),
+            ("Public", True),
+            ("OwnerId", "000000000000"),
+            ("Architecture", "arm64"),
+            ("ImageId", "ami-bad"),
+            ("Tags", []),
         ):
             with self.subTest(field=field), self.assertRaises(ValueError):
-                amis["select"]([dict(self.images[0], **{field: value}), *self.images[1:]], BUILD)
+                amis["select"](
+                    [dict(self.images[0], **{field: value}), *self.images[1:]], BUILD
+                )
         disk = self.images[0]["BlockDeviceMappings"][0]["Ebs"]
         for size, encrypted in [(151, True), (100, False)]:
             disk.update(VolumeSize=size, Encrypted=encrypted)
@@ -67,6 +82,7 @@ class FleetAMIs(unittest.TestCase):
                 amis["select"](self.images, BUILD)
 
     def test_verify_requires_native_stopped_pin(self):
+        """Require a stopped cache container for the expected architecture."""
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
             (root / "jenkins").mkdir()
@@ -84,7 +100,9 @@ esac
 """)
             docker.chmod(0o755)
             (root / "sync").symlink_to("/bin/true")
-            native = "linux/" + {"aarch64": "arm64", "x86_64": "amd64"}[platform.machine()]
+            native = (
+                "linux/" + {"aarch64": "arm64", "x86_64": "amd64"}[platform.machine()]
+            )
             for image, pin, success in (
                 (native, "sha256:x false true", True),
                 (native, "sha256:x true true", False),
@@ -92,15 +110,34 @@ esac
                 (native, "sha256:x false false", False),
                 ("other", "sha256:x false true", False),
             ):
-                env = dict(os.environ, DOCKER_CACHE_CONFIG_ROOT=path, PLATFORM=image,
-                           DOCKER_CACHE_IMAGES=manifest.read_text().strip(),
-                           PIN=pin, PATH=path + ":" + os.environ["PATH"])
-                result = subprocess.run(["bash", str(SCRIPTS / "verify-docker-cache.sh")],
-                                        env=env, capture_output=True, text=True, check=False)
+                env = dict(
+                    os.environ,
+                    DOCKER_CACHE_CONFIG_ROOT=path,
+                    PLATFORM=image,
+                    DOCKER_CACHE_IMAGES=manifest.read_text().strip(),
+                    PIN=pin,
+                    PATH=path + ":" + os.environ["PATH"],
+                )
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "verify-docker-cache.sh")],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
                 self.assertEqual(result.returncode == 0, success, result.stderr)
-            env.update(PLATFORM=native, DOCKER_CACHE_IMAGES=env["DOCKER_CACHE_IMAGES"]
-                       + " example/missing@sha256:" + "b" * 64)
-            result = subprocess.run(["bash", str(SCRIPTS / "verify-docker-cache.sh")],
-                                    env=env, capture_output=True, text=True, check=False)
+            env.update(
+                PLATFORM=native,
+                DOCKER_CACHE_IMAGES=env["DOCKER_CACHE_IMAGES"]
+                + " example/missing@sha256:"
+                + "b" * 64,
+            )
+            result = subprocess.run(
+                ["bash", str(SCRIPTS / "verify-docker-cache.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("differ from the expected catalog", result.stderr)

@@ -1,18 +1,19 @@
 """Check state adoption and production plan gates without a backend or AWS."""
 
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 
 class Rollout(unittest.TestCase):
+    """Exercise the production scripts with a local Terraform stub."""
+
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
         scripts = self.root / "scripts"
         scripts.mkdir()
         for name in ["adopt_fleet.sh", "production_plan.sh"]:
@@ -24,8 +25,7 @@ class Rollout(unittest.TestCase):
             "TVM_STAGE_SG_ID": "sg-" + "2" * 17,
         }
         terraform = self.root / "terraform"
-        terraform.write_text(
-            """#!/bin/bash
+        terraform.write_text("""#!/bin/bash
 set -eu
 case "$1" in
     workspace) echo "${WORKSPACE:-tvm-ci-prod}" ;;
@@ -37,8 +37,7 @@ case "$1" in
     apply) touch applied ;;
     *) exit 2 ;;
 esac
-"""
-        )
+""")
         terraform.chmod(0o700)
         self.changes = []
         self.add(
@@ -47,6 +46,7 @@ esac
         )
 
     def add(self, address, identity, pending=False):
+        """Append one simulated managed resource to the plan."""
         before = {
             "id": identity,
             "name": "tvm-ci-stage-private-3020",
@@ -59,6 +59,7 @@ esac
         return change
 
     def execute(self, script, mode, success=True, review=""):
+        """Run a rollout operation and verify it keeps the full plan private."""
         plan = {"resource_changes": self.changes, "output_changes": {}}
         (self.root / "fixture.json").write_text(json.dumps(plan))
         result = subprocess.run(
@@ -75,11 +76,13 @@ esac
         return result.stdout.split()[-1] if success else None
 
     def test_wrong_workspace(self):
+        """Refuse to operate outside the production workspace."""
         self.env["WORKSPACE"] = "default"
         self.execute("adopt_fleet", "--preview", False)
         self.execute("production_plan", "plan", False)
 
     def test_adoption(self):
+        """Import only reviewed bindings and handle a repeated import."""
         self.add("aws_iam_role.prepare", "tvm-ci-cpu-small-prepare-cyops3020")
         for address, identity in [
             (
@@ -113,6 +116,7 @@ esac
         self.assertFalse((self.root / "applied").exists())
 
     def test_reviewed_apply(self):
+        """Bind approval to both the revision and the planned changes."""
         role = self.add("aws_iam_role.stage", "tvm-ci-stage-3020")
         role["actions"] = ["update"]
         role["after"]["name"] = "private-plan"
@@ -129,6 +133,7 @@ esac
         self.assertTrue((self.root / "applied").exists())
 
     def test_no_replacements_or_duplicate_bindings(self):
+        """Reject destructive operations and duplicate fleet resources."""
         role = self.add("aws_iam_role.stage", "tvm-ci-stage-3020")
         for actions in [["delete"], ["create", "delete"], ["create"]]:
             role["actions"] = actions

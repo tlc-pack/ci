@@ -5,22 +5,22 @@ cd "$(dirname "$0")/.."
 export CHECKPOINT_DISABLE=1 AWS_EC2_METADATA_DISABLED=true
 export PKR_VAR_buildtime="${PKR_VAR_buildtime:-20260101000000}"
 for script in scripts/{preload-docker-images,verify-docker-cache,jenkins-docker-cleanup}.sh; do
-    bash -n "$script"
+	bash -n "$script"
 done
 python3 -IB -m unittest discover -s tests -v
 
 for path in base-images/aws jenkins-agents/stock jenkins-agents/gpu; do
-    packer init "$path"
+	packer init "$path"
 done
 PKR_VAR_image_prefix=ci-base packer validate base-images/aws
 export PKR_VAR_source_buildtime="$PKR_VAR_buildtime"
 export PKR_VAR_source_image_family=ci-base PKR_VAR_image_prefix=jenkins-stock-agent
 packer validate jenkins-agents/stock
-stock=$(packer console jenkins-agents/stock <<< 'jsonencode(local.cache_images)')
+stock=$(packer console jenkins-agents/stock <<<'jsonencode(local.cache_images)')
 export PKR_VAR_source_image_family=jenkins-stock-agent PKR_VAR_image_prefix=jenkins-gpu-agent
 export PKR_VAR_nvidia_driver_version=570
 packer validate jenkins-agents/gpu
-gpu=$(packer console jenkins-agents/gpu <<< 'jsonencode(local.cache_images)')
+gpu=$(packer console jenkins-agents/gpu <<<'jsonencode(local.cache_images)')
 
 # Check the actual HCL expressions before allocating any builders.
 python3 -IB - "$stock" "$gpu" <<'PYTHON'

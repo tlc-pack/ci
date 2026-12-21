@@ -17,7 +17,7 @@ variable "autoscaler_name" {
 
 variable "agent_instance_type" {
   default     = "c4.2xlarge"
-  type = string
+  type        = string
   description = "The instance type runners will be created on."
 }
 
