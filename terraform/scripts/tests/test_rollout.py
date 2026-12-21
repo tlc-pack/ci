@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 class Rollout(unittest.TestCase):
@@ -16,11 +17,13 @@ class Rollout(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         scripts = self.root / "scripts"
         scripts.mkdir()
-        for name in ["adopt_fleet.sh", "production_plan.sh"]:
+        for name in ["adopt_fleet.sh", "production_plan.sh", "worker_amis.jq"]:
             shutil.copy(Path(__file__).resolve().parents[1] / name, scripts)
+        (self.root / "modules/autoscaler").mkdir(parents=True)
         self.env = {
             "PATH": f"{self.root}:/usr/bin:/bin",
             "GITHUB_SHA": "1" * 40,
+            "RESULT": str(self.root / "applied"),
             "TVM_CONTROLLER_ID": "i-" + "1" * 17,
             "TVM_STAGE_SG_ID": "sg-" + "2" * 17,
         }
@@ -34,12 +37,14 @@ case "$1" in
     plan) echo private-plan ;;
     show) cat fixture.json ;;
     import) echo "${@: -2:1}" >> imported ;;
-    apply) touch applied ;;
+    apply) touch "$RESULT" ;;
     *) exit 2 ;;
 esac
 """)
         terraform.chmod(0o700)
         self.changes = []
+        self.outputs = {}
+        self.variables = {}
         self.output = ""
         self.add(
             "module.head_node.aws_instance.jenkins_head_node",
@@ -61,7 +66,11 @@ esac
 
     def execute(self, script, mode, success=True, review=""):
         """Run a rollout operation and verify it keeps the full plan private."""
-        plan = {"resource_changes": self.changes, "output_changes": {}}
+        plan = {
+            "resource_changes": self.changes,
+            "output_changes": self.outputs,
+            "variables": self.variables,
+        }
         (self.root / "fixture.json").write_text(json.dumps(plan))
         result = subprocess.run(
             [f"scripts/{script}.sh", mode],
@@ -101,6 +110,65 @@ esac
         """Refuse to operate outside the production workspace."""
         self.env["WORKSPACE"] = "default"
         self.execute("adopt_fleet", "--preview", False)
+        self.execute("production_plan", "plan", False)
+
+    def worker_pair(self):
+        """Represent the two linked updates Terraform plans for a new AMI."""
+        self.env["WORKER_AMIS_ONLY"] = "true"
+        ami = "ami-" + "1" * 17
+        self.variables["fleet_amis"] = {"value": {"cpu": ami}}
+        prefix = 'module.Jenkins-Autoscalers["Prod-Autoscaler-Jenkins-'
+        template = '"].aws_launch_template.autoscaler'
+        legacy = self.add(prefix + "ARM" + template, "lt-arm")
+        legacy["before"]["image_id"] = "ami-" + "2" * 17
+        legacy["after"] = legacy["before"].copy()
+        worker = self.add(prefix + "CPU" + template, "lt-cpu")
+        worker["actions"] = ["update"]
+        worker["before"].update(image_id="ami-" + "3" * 17, latest_version=12)
+        worker["after"]["image_id"] = ami
+        worker["after_unknown"] = {"latest_version": True}
+        group = self.add(prefix + 'CPU"].aws_autoscaling_group.agents', "asg")
+        group["actions"] = ["update"]
+
+        def policy(**spec):
+            return [{"launch_template": [{"launch_template_specification": [spec]}]}]
+
+        group["before"]["mixed_instances_policy"] = policy(
+            launch_template_id="lt-cpu", version="12"
+        )
+        group["after"]["mixed_instances_policy"] = policy(launch_template_id="lt-cpu")
+        group["after_unknown"] = {"mixed_instances_policy": policy(version=True)}
+        return worker, group
+
+    def test_worker_approval(self):
+        """A full plan and an AMI refresh cannot share an approval."""
+        self.worker_pair()
+        self.outputs["fleet_guard"] = {"actions": ["update"]}
+        review = self.execute("production_plan", "plan")
+        self.env["WORKER_AMIS_ONLY"] = "false"
+        self.execute("production_plan", "apply", False, review)
+        self.assertFalse((self.root / "applied").exists())
+        self.env["WORKER_AMIS_ONLY"] = "true"
+        self.execute("production_plan", "apply", review=review)
+        self.assertTrue((self.root / "applied").exists())
+        self.assertFalse(list(self.root.rglob("*_override.tf")))
+
+    def test_worker_scope(self):
+        """Reject unrelated writes, including nested and unresolved fields."""
+        worker, group = self.worker_pair()
+        for obj, key, value in [
+            (worker["after"], "image_id", "ami-" + "4" * 17),
+            (worker["after_unknown"], "user_data", True),
+            (group["after"], "max_size", 150),
+            (group["after"]["mixed_instances_policy"][0], "instances_distribution", []),
+            (group, "actions", ["no-op"]),
+        ]:
+            with self.subTest(field=key), patch.dict(obj, {key: value}):
+                self.execute("production_plan", "plan", False)
+        self.outputs["fleet_config"] = {"actions": ["update"]}
+        self.execute("production_plan", "plan", False)
+        self.outputs.clear()
+        self.add("aws_iam_role.stage", "stage")["actions"] = ["update"]
         self.execute("production_plan", "plan", False)
 
     def test_adoption(self):
