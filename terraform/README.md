@@ -114,14 +114,26 @@ and proposes the three AMI IDs. Review and merge that patch first. Jenkins
 checks both the AMI and launch template version, so changing the AWS groups
 alone can leave new workers waiting indefinitely.
 
-1. Complete any outstanding state adoption above. Review the Terraform plan
-   for the merged revision. Stop if it includes unrelated changes. Confirm
+1. Complete any outstanding state adoption above. Review the automatic full
+   plan for the merged revision. To deploy just the pinned images, run
+   **terraform apply → Run workflow → main → plan** with **Update only worker
+   AMIs and ASG template versions** checked. The workflow reads the current
+   legacy ARM image and plans again in a disposable copy. Temporary Terraform
+   overrides leave the recovered IAM policies, stage security group, fleet
+   limits, template descriptions and legacy ARM image in place. Review these
+   deferred changes separately before any full apply.
+
+   The scoped plan accepts only paired image and template version updates
+   for the eight pinned groups and the `fleet_guard` output. Stop if the
+   plan includes unrelated changes or a missing group. Save the scoped review
+   ID. Full and scoped review IDs are not interchangeable. Confirm
    that the installed controller and plugins support the fleet hook in this
    revision. The refresh installs the complete fleet YAML and startup hook.
 2. In Jenkins, select **Prepare for Shutdown** and drain running builds.
    Reconcile held and queued requests before restarting, since temporary
    holds disappear. Keep the controller running in quiet mode.
-3. Apply the reviewed plan through GitHub Actions. Coordinate replacement
+3. Run **apply** on the same revision with the same checkbox selected
+   and the scoped review ID. Coordinate replacement
    of idle workers still on old templates, including the warm GPU pool.
    Leave detached evidence instances alone. Pause other deployments until
    the controller has loaded the matching worker settings.

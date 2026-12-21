@@ -5,19 +5,69 @@ cd "$(dirname "$0")/.."
 mode=${1:-plan}
 [[ $mode == plan || $mode == apply ]] || exit 2
 [[ $(terraform workspace show) == tvm-ci-prod ]] || exit 1
+revision=${GITHUB_SHA:-$(git rev-parse HEAD)}
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 plan="$work/plan"
-terraform plan -input=false -lock-timeout=60s -var-file=vars/tvm-ci-prod.auto.tfvars \
-	-out="$plan" >"$work/log" 2>&1 ||
-	{
-		echo "Plan failed. Inspect the plan privately in the production workspace." >&2
-		exit 1
-	}
+make_plan() {
+	terraform plan -input=false -lock-timeout=60s -var-file=vars/tvm-ci-prod.auto.tfvars \
+		-out="$plan" >"$work/log" 2>&1 ||
+		{
+			echo "Plan failed. Inspect the plan privately in the production workspace." >&2
+			exit 1
+		}
+	terraform show -json "$plan" >"$work/changes.json"
+}
+
+make_plan
+scope=${WORKER_AMIS_ONLY:-false}
+if [[ $scope == true ]]; then
+	echo "Worker AMIs only. Deferring IAM, security group, sizes and legacy ARM."
+	# Read the unpinned ARM image from the refreshed plan. Never substitute
+	# the latest stock image for this held group.
+	legacy=$(jq -er '
+		[.resource_changes[] | select(.address ==
+			"module.Jenkins-Autoscalers[\"Prod-Autoscaler-Jenkins-ARM\"].aws_launch_template.autoscaler")
+			| .change.before.image_id] | select(length == 1) | .[0]' "$work/changes.json")
+	[[ $legacy =~ ^ami-[0-9a-f]{17}$ ]]
+
+	# Only the disposable copy gets overrides. Keep Terraform's full dependency
+	# graph so fleet_guard is saved with the six new template versions.
+	cp -R . "$work/terraform"
+	cd "$work/terraform"
+	cat >worker_override.tf <<'EOF'
+resource "aws_iam_role" "autoscalers" {
+  lifecycle { ignore_changes = [description] }
+}
+resource "aws_iam_role" "stage" {
+  lifecycle { ignore_changes = [assume_role_policy] }
+}
+resource "aws_iam_role_policy" "autoscalers" {
+  lifecycle { ignore_changes = [policy] }
+}
+resource "aws_iam_role_policy" "stage" {
+  lifecycle { ignore_changes = [policy] }
+}
+resource "aws_security_group" "stage" {
+  lifecycle { ignore_changes = [ingress, egress, revoke_rules_on_delete, timeouts] }
+}
+EOF
+	cat >modules/autoscaler/worker_override.tf <<EOF
+resource "aws_launch_template" "autoscaler" {
+  image_id = coalesce(var.ami_id, "$legacy")
+  lifecycle { ignore_changes = [description] }
+}
+resource "aws_autoscaling_group" "agents" {
+  lifecycle { ignore_changes = [protect_from_scale_in, suspended_processes, max_size] }
+}
+EOF
+	make_plan
+elif [[ $scope != false ]]; then
+	exit 2
+fi
 
 # Report changed fields only. A replacement also contains a delete operation.
-terraform show -json "$plan" >"$work/changes.json"
 jq -e -r '
     [.resource_changes[] | select(.mode=="managed" and .change.actions!=["no-op"])] as $changes |
     ($changes[] | .change as $c |
@@ -35,12 +85,17 @@ jq -e -r '
      elif any($changes[]; .change.actions == ["create"] and
          (.address | test("^aws_(iam_role|iam_role_policy|iam_instance_profile|security_group)\\.(prepare|stage|docs|broker)$")))
      then error("Missing fleet state. Preview and import the recovered bindings first.")
-     else "Plan checks passed" end)' "$work/changes.json"
+     else empty end)' "$work/changes.json"
+
+if [[ $scope == true ]]; then
+	jq -e -f scripts/worker_amis.jq "$work/changes.json" >/dev/null
+fi
+echo "Plan checks passed"
 
 # Ignore timestamps and autoscaler drift outside Terraform's managed changes.
 review=$(
 	{
-		echo "apply ${GITHUB_SHA:-$(git rev-parse HEAD)}"
+		echo "apply $scope $revision"
 		jq -cS '[.resource_changes[] | select(.mode=="managed" and .change.actions!=["no-op"])] |
             sort_by(.address)' "$work/changes.json"
 		jq -cS '.output_changes' "$work/changes.json"

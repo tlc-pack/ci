@@ -13,6 +13,10 @@ on:
         type: choice
         options: [plan, preview-import, import, apply]
         default: plan
+      worker_amis_only:
+        description: Update only worker AMIs and ASG template versions
+        type: boolean
+        default: false
       review_id:
         description: Review ID for import or apply
         type: string
@@ -54,6 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ inputs.operation || 'plan' }}
+          WORKER_AMIS_ONLY: ${{ inputs.worker_amis_only || false }}
           REVIEW_ID: ${{ inputs.review_id }}
           TVM_CONTROLLER_ID: ${{ inputs.controller_id }}
           TVM_STAGE_SG_ID: ${{ inputs.stage_sg_id }}
@@ -62,6 +67,7 @@ jobs:
           case "$OPERATION" in
             plan|apply) ;;
             preview-import|import)
+              [[ "$WORKER_AMIS_ONLY" == false ]]
               [[ "$TVM_CONTROLLER_ID" =~ ^i-[0-9a-f]{17}$ ]]
               [[ "$TVM_STAGE_SG_ID" =~ ^sg-[0-9a-f]{17}$ ]]
               ;;
@@ -84,6 +90,7 @@ jobs:
       - name: Run selected production operation
         env:
           TF_WORKSPACE: tvm-ci-prod
+          WORKER_AMIS_ONLY: ${{ inputs.worker_amis_only || false }}
           TF_VAR_plan_with_caller: ${{ inputs.operation != 'apply' && inputs.operation != 'import' }}
           TF_VAR_tvm_bot_webhook_secret: ${{ secrets.TVM_BOT_WEBHOOK_SECRET }}
           TF_VAR_tvm_bot_github_token: ${{ secrets.TVM_BOT_GITHUB_TOKEN }}
