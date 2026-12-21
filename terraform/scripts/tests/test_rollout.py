@@ -40,6 +40,7 @@ esac
 """)
         terraform.chmod(0o700)
         self.changes = []
+        self.output = ""
         self.add(
             "module.head_node.aws_instance.jenkins_head_node",
             self.env["TVM_CONTROLLER_ID"],
