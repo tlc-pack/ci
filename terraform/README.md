@@ -23,6 +23,18 @@ and cached ECR digests with read access. Review any changed pipeline hashes,
 artifact paths and images before updating the catalog. See the [Packer
 workflow](../packer/README.md) for building and selecting new worker AMIs.
 
+The [security job](../.github/workflows/lint.yml) scans both the base and the
+candidate with the same Checkov and Trivy versions. It reports existing findings
+and blocks new ones, secret matches and scanner failures. Review the inline
+exceptions when changing manual workflow inputs, loopback readiness probes or
+the stage security group.
+
+Stage workers allow outbound TCP 443 to any IPv4 destination for GitHub, ECR,
+S3 and dependency downloads. The mock test checks the port and group attachment
+on all six stage pools. Before production rollout, test checkout, image pulls,
+artifact transfer and docs generation on a private worker with this rule.
+Review any additional destinations or ports before allowing them.
+
 ## One-time adoption of existing resources
 
 Pull requests run Terraform validation and mock tests without production credentials.

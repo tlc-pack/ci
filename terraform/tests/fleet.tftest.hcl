@@ -46,6 +46,21 @@ run "production" {
     error_message = "Missing stage cloud or route."
   }
   assert {
+    condition = alltrue([
+      for name in keys(local.stage_groups) :
+      toset(module.Jenkins-Autoscalers[name].worker_security_groups) == toset([aws_security_group.stage.id])
+    ])
+    error_message = "Every stage launch template must use only the private worker security group."
+  }
+  assert {
+    condition = length(aws_security_group.stage.egress) == 1 && alltrue([
+      for rule in aws_security_group.stage.egress :
+      rule.protocol == "tcp" && rule.from_port == 443 && rule.to_port == 443 &&
+      toset(rule.cidr_blocks) == toset(["0.0.0.0/0"])
+    ])
+    error_message = "Stage workers require a single outbound rule for HTTPS."
+  }
+  assert {
     condition     = sha256(local.stage_boot) == "0cd333fc7ea0a5e97180dae14aa47cf612f9257a3e0a32f4d69acd754d745269"
     error_message = "Review the changed stage bootstrap before rolling out new worker pins."
   }

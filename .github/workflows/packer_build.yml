@@ -7,6 +7,7 @@ on:
       - terraform/fleet/catalog.json
     branches: [main]
   workflow_dispatch:
+    # checkov:skip=CKV_GHA_7:Only a validated 14-digit build ID can select a completed build for patch regeneration.
     inputs:
       existing_build:
         description: 'Optional UTC build ID (YYYYMMDDhhmmss). Only regenerate the patch for this completed build.'
@@ -25,7 +26,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'tlc-pack/ci' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     defaults:
       run:

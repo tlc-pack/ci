@@ -58,11 +58,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Run Checkov and Trivy
-        uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854
+      - name: Compare Checkov and Trivy findings with the base revision
         env:
-          MULTI_STATUS: false
-          ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false
-          DEFAULT_BRANCH: main
-          VALIDATE_CHECKOV: true
-          VALIDATE_TRIVY: true
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # Super-Linter v9.0.0, linux/amd64. Use the same scanners for both trees.
+          IMAGE: ghcr.io/super-linter/super-linter@sha256:496fe2e10c487771d42eede90cacfc767324db5ac9ddc9f3b2f490afa0a1db73
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != refs/heads/main ]]; then
+            BASE=$(git merge-base origin/main HEAD)
+          fi
+          git rev-parse --verify "$BASE^{commit}"
+          base=$(mktemp -d)
+          chmod 755 "$base"  # The scanner drops all capabilities, including DAC override.
+          git archive "$BASE" | tar -x -C "$base"
+          docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+            -v "$base:/base:ro" -v "$GITHUB_WORKSPACE:/candidate:ro" \
+            --workdir /tmp --entrypoint python3 "$IMAGE" \
+            -IB /candidate/.github/scripts/security_scan.py /base /candidate

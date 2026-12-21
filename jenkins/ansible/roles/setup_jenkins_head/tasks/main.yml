@@ -194,7 +194,11 @@
 
 - name: Wait for Jenkins to finish loading the startup hook
   ansible.builtin.uri:
-    url: http://localhost:8080/login
+    # checkov:skip=CKV2_ANSIBLE_1:Local readiness check on the controller. No proxy, redirects or credentials.
+    url: http://127.0.0.1:8080/login
+    use_proxy: false
+    use_netrc: false
+    follow_redirects: none
     status_code: [200, 403]
   register: controller_ready
   retries: 60

@@ -34,6 +34,7 @@ locals {
 }
 
 resource "aws_security_group" "stage" {
+  # checkov:skip=CKV2_AWS_5:Attachment crosses the autoscaler module. fleet.tftest.hcl checks all six launch templates.
   name = "tvm-ci-stage-private-3020"
   # Existing description is immutable. Preserve it when adopting the group.
   description = "TVM single-use workers CYOPS-3020-00252d6fd1c2aefa boot 7f12c7ca03f74ae0"
@@ -46,11 +47,14 @@ resource "aws_security_group" "stage" {
     to_port     = 22
     cidr_blocks = ["${local.controller.private_ip}/32"]
   }
+  # GitHub, registries and dependency mirrors use changing public addresses.
+  # fleet.tftest.hcl locks this rule to TCP 443 and rejects extra rules.
+  #trivy:ignore:AWS-0104
   egress {
-    description = "Worker access to registries, source and build dependencies via NAT"
-    protocol    = "-1"
-    from_port   = 0
-    to_port     = 0
+    description = "HTTPS for source, images, dependencies and artifacts via NAT"
+    protocol    = "tcp"
+    from_port   = 443
+    to_port     = 443
     cidr_blocks = ["0.0.0.0/0"]
   }
 }

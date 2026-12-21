@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths: ['terraform/**']
   workflow_dispatch:
+    # checkov:skip=CKV_GHA_7:Inputs select a fixed operation and IDs. Import and apply verify the review ID before writes.
     inputs:
       operation:
         description: Production operation (pushes only plan)
@@ -49,12 +50,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ inputs.operation || 'plan' }}
+          REVIEW_ID: ${{ inputs.review_id }}
+          TVM_CONTROLLER_ID: ${{ inputs.controller_id }}
+          TVM_STAGE_SG_ID: ${{ inputs.stage_sg_id }}
         run: |
+          set -euo pipefail
+          case "$OPERATION" in
+            plan|apply) ;;
+            preview-import|import)
+              [[ "$TVM_CONTROLLER_ID" =~ ^i-[0-9a-f]{17}$ ]]
+              [[ "$TVM_STAGE_SG_ID" =~ ^sg-[0-9a-f]{17}$ ]]
+              ;;
+            *) exit 1 ;;
+          esac
           echo "Production $OPERATION at $GITHUB_SHA"
           ref="repos/$GITHUB_REPOSITORY/git/ref/heads/main"
           [[ $(gh api "$ref" --jq .object.sha) == "$GITHUB_SHA" ]]
           if [[ "$OPERATION" == import || "$OPERATION" == apply ]]; then
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+            [[ "$REVIEW_ID" =~ ^[0-9a-f]{64}$ ]]
           fi
       - name: Run selected production operation
         env:
