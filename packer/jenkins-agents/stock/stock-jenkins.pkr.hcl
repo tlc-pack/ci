@@ -33,6 +33,11 @@ variable "buildtime" {
 }
 
 source "amazon-ebs" "jenkins_stock_image" {
+  # Snapshotting the preloaded Docker layers can exceed the 30-minute AMI wait.
+  aws_polling {
+    delay_seconds = 15
+    max_attempts  = 480
+  }
   communicator        = "ssh"
   temporary_security_group_source_public_ip = true
   ami_name          = "${var.image_prefix}-x64-v${var.buildtime}"
@@ -64,6 +69,10 @@ source "amazon-ebs" "jenkins_stock_image" {
 }
 
 source "amazon-ebs" "jenkins_stock_image_arm" {
+  aws_polling {
+    delay_seconds = 15
+    max_attempts  = 480
+  }
   communicator        = "ssh"
   temporary_security_group_source_public_ip = true
   ami_name          = "${var.image_prefix}-arm-v${var.buildtime}"

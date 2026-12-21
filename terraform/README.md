@@ -69,17 +69,64 @@ VPC, subnets, keys, AMIs, ECR cache and docs build numbers. The production
 workflow expects the recovered fleet to exist. Restore Jenkins home, encryption
 keys and jobs volume together. A blank XFS volume has no build history.
 
-## Deploy or update
+## Refresh worker AMIs with the installed controller
+
+Use this path for an existing guarded fleet. Packer builds the worker images
+and proposes the three AMI IDs. Review and merge that patch first. Jenkins
+checks both the AMI and launch template version, so changing the AWS groups
+alone can leave new workers waiting indefinitely.
+
+1. Complete any outstanding state adoption above. Review the Terraform plan
+   for the merged revision. Stop if it includes unrelated changes. Confirm
+   that the installed controller and plugins support the fleet hook in this
+   revision. The refresh installs the complete fleet YAML and startup hook.
+2. In Jenkins, select **Prepare for Shutdown** and drain running builds.
+   Reconcile held and queued requests before restarting, since temporary
+   holds disappear. Keep the controller running in quiet mode.
+3. Apply the reviewed plan through GitHub Actions. Coordinate replacement
+   of idle workers still on old templates, including the warm GPU pool.
+   Leave detached evidence instances alone. Pause other deployments until
+   the controller has loaded the matching worker settings.
+4. From a clean checkout of the same revision, run the following on a
+   trusted control host with Ansible, AWS CLI read access to the production
+   state, jq and private SSH access to the controller. Set
+   `JENKINS_PRIVATE_IP` to its verified private address. Use the existing
+   SSH agent or key and verify the host key. Keep SSH private.
+
+   ```bash
+   export GITHUB_WORKSPACE="$(git rev-parse --show-toplevel)"
+   ansible-playbook -i 'jenkins_head_node,' -u ubuntu -b \
+     -e "ansible_host=${JENKINS_PRIVATE_IP:?Set the controller private IP}" \
+     "$GITHUB_WORKSPACE/terraform/scripts/refresh_fleet.yaml"
+   ```
+
+Add `--check` for a preflight only. It downloads the applied settings locally,
+checks the Terraform source hashes, fleet activation timestamp, systemd unit
+and Docker image, then stops before changing the controller.
+
+The live run also checks quiet mode and executor activity. It prints the
+controller backup path, runs `setup_jenkins_fleet`, then restarts only Jenkins
+and verifies the image ID and startup logs. Expect a brief interruption.
+It leaves the service unit, job definitions, controller image and plugin
+versions alone. Skip both Jenkins image workflows for this operation.
+
+Verify a new TVM and TIRX build on fresh workers. Check instance AMI IDs,
+Docker layer reuse, artifact transfer and GitHub results. If activation
+fails, stop scheduling, review the service logs and restore a matching
+pair of worker template versions and controller files. The backup archive
+is relative to `/var/jenkins`. Restore it with Jenkins stopped.
+
+## Deploy a controller image
 
 1. Review the **plan** for unexpected IAM, capacity, controller or disk changes.
    Select **apply** on main and provide the plan review ID. This recomputes
    the plan and checks the revision and changes before applying that saved plan.
    Replan on mismatch. Deletions and replacements require separate review.
    Preserve scaling holds and keep retained workers detached.
-2. Run [prepare_jenkins](../.github/workflows/jenkins_prepare.yml) after apply,
-   including for Terraform-only changes. Rerun it if automatic preparation
-   started against stale state. It builds the controller image and stages the
-   service definitions, job configuration and scheduling hook.
+2. Run [prepare_jenkins](../.github/workflows/jenkins_prepare.yml) after apply.
+   Rerun it if automatic preparation started against stale state. It builds
+   the controller image and stages the service definitions, job configuration
+   and scheduling hook.
 3. Drain builds and reconcile pre-cutover queue items before restarting.
    Temporary queue holds disappear on restart. Run
    [deploy_jenkins](../.github/workflows/jenkins_deploy.yml) on the same main

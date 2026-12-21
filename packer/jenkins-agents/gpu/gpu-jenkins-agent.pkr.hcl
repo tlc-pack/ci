@@ -29,6 +29,11 @@ variable "buildtime" {
 }
 
 source "amazon-ebs" "jenkins_gpu_image" {
+  # Allow the same snapshot time as the stock image with its Docker cache.
+  aws_polling {
+    delay_seconds = 15
+    max_attempts  = 480
+  }
   instance_type        = "g4dn.xlarge"
   communicator        = "ssh"
   temporary_security_group_source_public_ip = true
