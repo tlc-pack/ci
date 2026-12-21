@@ -124,13 +124,17 @@ def scope
 def duringRequest = {}
 sts.mock = new Expando(assumeRole: { req ->
     count++
-    if(failSts) throw new IOException('STS temporarily unavailable')
+    if (failSts) {
+        throw new IOException('STS temporarily unavailable')
+    }
     assert req.tags == [TvmStage:'cpu.build', TvmRun:'tvm/PR-22222/4']
-    if(!scope) scope=req.policy
+    if (!scope) {
+        scope = req.policy
+    }
     assert req.policy == scope
     duringRequest()
     [credentials:[accessKeyId:'test', secretAccessKey:'fixture', sessionToken:'example'+count,
-                  expiration:new Date(clock.now+3600000L)]]
+                  expiration:[time:clock.now + 3600000L]]]
 })
 // Use fixture hashes and a controllable clock only in the in-memory test copy.
 def script = new File(args[0]).text.replace('System.currentTimeMillis()', 'jenkins.util.Timer.now')
@@ -180,7 +184,8 @@ ec2.mock = new Expando(describeInstances: { r->[reservations:[[ownerId:'47752958
 def node = cl.loadClass('com.amazon.jenkins.ec2fleet.EC2FleetNode').newInstance(
     cloudName:cloud, nodeName:iid, labelString:'CPU-SPOT')
 def ssh = cl.loadClass('hudson.plugins.sshslaves.SSHLauncher').newInstance()
-def channel = [mock:true]
+def newChannel = { [mock:true] }
+def channel = newChannel()
 def comp = cl.loadClass('hudson.model.Computer').newInstance(node:node, delegatedLauncher:ssh, channel:channel)
 node.comp = comp
 def item = make(cfg.catalog['cpu.build'], 'PR-22222', '-SPOT', 4)
@@ -223,7 +228,7 @@ def original = node
 inst.instanceId = 'i-123456789abcdef02'
 node = original.class.newInstance(cloudName:cloud,nodeName:inst.instanceId,labelString:'CPU-SPOT')
 nodes[node.nodeName] = node
-channel = [mock:true]
+channel = newChannel()
 comp = comp.class.newInstance(node:node, delegatedLauncher:ssh.class.newInstance(), channel:channel)
 node.comp = comp
 boot.preLaunch(comp,null)
@@ -283,7 +288,7 @@ clock.now += 30000L
 tick.run()
 assert count == 8
 comp.executors = [executor]
-comp.channel = [mock:true]
+comp.channel = newChannel()
 tick.run()
 assert count == 8 && comp.channel.size()==1
 println 'PASS renewal scope, task and channel binding, transient outage and completion during renewal'
