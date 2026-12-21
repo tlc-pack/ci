@@ -71,6 +71,9 @@ hook.newInstance().run()
 assert ticks.size() == 1
 probe('a','check')
 ticks[0].run()
+assert !storage.containsKey(prefix + 'ack.json')
+storage[prefix+'pins.json'] = JsonOutput.toJson([phase:'initial'])
+ticks[0].run()
 assert ack().id == 'a'*32
 def next = ack().groups
 def before = active()
@@ -98,6 +101,34 @@ save('b', next)
 probe('d','check')
 boot = fixture.newInstance().run()
 hook.newInstance().run()
+def saved = storage.remove(prefix+'pins.json')
+ticks.last().run()
+assert ack().id == 'b'*32 && active() == before
+storage[prefix+'pins.json'] = saved
 ticks.last().run()
 assert ack().id == 'd'*32 && active() == next[group]
+
+// A later full deployment installed v5. A stale S3 v4 must neither roll
+// back the controller nor leave fresh preflight requests unanswered.
+boot = fixture.newInstance().run()
+def check = boot.check
+def config = check.getClass().getMethod('getCfg').invoke(check)
+config.groups.values().each { it.version = 5; it.ami = 'ami-' + '5'*17 }
+hook.newInstance().run()
+probe('b','load')
+ticks.last().run()
+assert ack().id == 'd'*32 && active().version == 5
+probe('e','check')
+ticks.last().run()
+assert ack().id == 'e'*32 && ack().groups == config.groups.snapshot()
+assert active().version == 5
+probe('f','check')
+save('b', next + [(group):next[group] + [version:6]])
+ticks.last().run()
+assert ack().id == 'e'*32 && active().version == 5
+next.values().each { it.version = 6; it.ami = 'ami-' + '6'*17 }
+save('f', next)
+probe('f','load')
+ticks.last().run()
+assert ack().id == 'f'*32 && ack().groups == next && active().version == 6
 println 'PASS live worker pin exchange, rejection and restart'

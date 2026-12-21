@@ -29,17 +29,27 @@ class TvmWorkerPins extends AbstractMap {
     @Override Set entrySet() { current.get().entrySet() }
     Map snapshot() { current.get() }
 
-    void replacePins(Map candidate) {
+    void replacePins(Map candidate, boolean restoring = false) {
         Map previous = current.get()
         assert candidate.keySet() == previous.keySet()
+        boolean older = false
+        boolean newer = false
         Map next = candidate.collectEntries { name, row ->
             def old = previous[name]
             assert Map.isInstance(row) && row.keySet() == ['ami','version','template','label'].toSet()
             assert row.template == old.template && row.label == old.label
             assert String.isInstance(row.ami) && row.ami ==~ /ami-[0-9a-f]{17}/
             assert Integer.isInstance(row.version) && row.version > 0
-            assert row.version > old.version || row == old
+            assert row.version != old.version || row == old
+            older |= row.version < old.version
+            newer |= row.version > old.version
             [(name):new LinkedHashMap(row).asImmutable()]
+        }
+        // A full controller deployment may supersede the last saved snapshot.
+        // Never combine rows from two snapshots or acknowledge a stale load.
+        if (older) {
+            assert restoring && !newer
+            return
         }
         current.set(next.asImmutable())
     }
@@ -72,38 +82,24 @@ synchronized (boot) {
             new JsonSlurperClassic().parseText(new String(bytes, 'UTF-8'))
         }
     }
-    def loadSaved = { phase ->
-        def saved
-        try {
-            saved = read('pins')
-        } catch (Exception missing) {
-            // Before the first apply only the locally installed pins exist.
-            // A preflight can report those, but keep retrying restoration.
-            if (phase != 'check') { throw missing }
-        }
-        saved
-    }
     def last = null
-    def restored = false
     def warned = false
     def poll = {
         try {
             def probe = read('probe')
             assert Map.isInstance(probe) && probe.keySet() == ['id','phase'].toSet()
             assert probe.id ==~ /[a-f0-9]{32}/ && probe.phase in ['check','load']
-            if (probe == last && restored) { return }
-            // Restore on boot even if the last request was a preflight.
-            if (!restored || probe.phase == 'load') {
-                def saved = loadSaved(probe.phase)
-                if (probe.phase == 'load' || saved != null) {
-                    assert Map.isInstance(saved) && saved.keySet() == ['id','phase','groups'].toSet()
-                    assert saved.phase == 'load' && saved.id ==~ /[a-f0-9]{32}/
-                    assert probe.phase == 'check' || probe.id == saved.id
-                    pins.replacePins(saved.groups)
-                    restored = true
-                }
-            }
             if (probe == last) { return }
+            // The first preflight creates a marker only if no pins exist.
+            // Read failures must never produce a successful acknowledgement.
+            def saved = read('pins')
+            boolean checking = probe.phase == 'check'
+            if (!checking || saved != [phase:'initial']) {
+                assert Map.isInstance(saved) && saved.keySet() == ['id','phase','groups'].toSet()
+                assert saved.phase == 'load' && saved.id ==~ /[a-f0-9]{32}/
+                assert checking || probe.id == saved.id
+                pins.replacePins(saved.groups, checking)
+            }
             assert cfg.groups.is(pins) && ComputerListener.all().contains(boot)
             def reply = [id:probe.id, phase:probe.phase, groups:pins.snapshot()]
             s3.putObject(bucket, prefix + 'ack.json', JsonOutput.toJson(reply))

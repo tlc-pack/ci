@@ -89,7 +89,8 @@ jq -e -r '
      else empty end)' "$work/changes.json"
 
 if [[ $scope == true ]]; then
-	jq -e -f scripts/worker_amis.jq "$work/changes.json" >/dev/null
+	jq -e -f scripts/worker_amis.jq "$work/changes.json" >"$work/splits.json"
+	python3 -IB scripts/worker_pins.py verify "$work/splits.json" >"$work/verified.json"
 fi
 echo "Plan checks passed"
 
@@ -101,8 +102,9 @@ review=$(
             sort_by(.address)' "$work/changes.json"
 		jq -cS '.output_changes' "$work/changes.json"
 		if [[ $scope == true ]]; then
-			# A no-op can republish after a failed acknowledgement. Include
-			# unchanged worker identities in that approval, excluding capacity.
+			# Bind both sides of an interrupted update and all unchanged
+			# worker identities to this approval, excluding capacity.
+			cat "$work/verified.json"
 			jq -cS '[.resource_changes[] |
                 select(.address | startswith("module.Jenkins-Autoscalers[")) |
                 select(.address | endswith(".aws_launch_template.autoscaler")) |
@@ -128,7 +130,7 @@ if [[ $mode == apply ]]; then
 			exit 1
 		}
 	if [[ $scope == true ]]; then
-		python3 -IB scripts/worker_pins.py check "$work/changes.json" || {
+		python3 -IB scripts/worker_pins.py check "$work/changes.json" "$work/verified.json" || {
 			echo "Check the Jenkins worker reload hook and S3 access. Terraform was not applied." >&2
 			exit 1
 		}
@@ -140,7 +142,7 @@ if [[ $mode == apply ]]; then
 		}
 	echo "Applied the production plan."
 	if [[ $scope == true ]]; then
-		python3 -IB scripts/worker_pins.py load "$work/changes.json" || {
+		python3 -IB scripts/worker_pins.py load "$work/changes.json" "$work/verified.json" || {
 			echo "AWS applied. Jenkins reload unconfirmed. Review a fresh worker-only plan for recovery." >&2
 			exit 1
 		}

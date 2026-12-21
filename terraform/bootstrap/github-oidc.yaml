@@ -150,6 +150,13 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
+          # Compare the two explicit versions on interrupted AMI rollouts.
+          - Effect: Allow
+            Action: ec2:DescribeLaunchTemplateVersions
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: us-west-2
           - Effect: Allow
             Action: s3:PutObject
             Resource: arn:aws:s3:::tvm-ci-terraform-state-new/env:/tvm-ci-prod/tfstate

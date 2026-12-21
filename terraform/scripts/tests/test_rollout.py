@@ -132,7 +132,7 @@ esac
         legacy = self.add(prefix + "ARM" + template, "lt-arm")
         legacy["before"]["image_id"] = "ami-" + "2" * 17
         legacy["after"] = legacy["before"].copy()
-        worker = self.add(prefix + "CPU" + template, "lt-cpu")
+        worker = self.add(prefix + "CPU" + template, "lt-0123456789abcdef0")
         worker["actions"] = ["update"]
         worker["before"].update(image_id="ami-" + "3" * 17, latest_version=12)
         worker["after"]["image_id"] = ami
@@ -144,9 +144,11 @@ esac
             return [{"launch_template": [{"launch_template_specification": [spec]}]}]
 
         group["before"]["mixed_instances_policy"] = policy(
-            launch_template_id="lt-cpu", version="12"
+            launch_template_id="lt-0123456789abcdef0", version="12"
         )
-        group["after"]["mixed_instances_policy"] = policy(launch_template_id="lt-cpu")
+        group["after"]["mixed_instances_policy"] = policy(
+            launch_template_id="lt-0123456789abcdef0"
+        )
         group["after_unknown"] = {"mixed_instances_policy": policy(version=True)}
         return worker, group
 
@@ -185,7 +187,7 @@ esac
                 "ami": target,
                 "version": 13,
                 "label": label.upper(),
-                "template": "lt-cpu",
+                "template": "lt-0123456789abcdef0",
             }
         guard = {
             "account": "477529581014",
@@ -197,10 +199,23 @@ esac
         aws = self.root / "aws"
         aws.write_text("""#!/bin/bash
 set -eu
+if [[ "$1" == ec2 ]]; then
+    [[ "$2" == describe-launch-template-versions && "$4" == us-west-2 ]]
+    [[ "$6" == lt-0123456789abcdef0 && "$7 $8 $9" == "--versions 12 13" ]]
+    cat versions.json
+    exit 0
+fi
 [[ "$1" == s3api && "$4" == us-west-2 && "$6" == tvm-ci-terraform-state-new ]]
 [[ "$8" == 477529581014 && "${10}" == jenkins/tvm-ci-prod/worker-ami/* ]]
 box="$RESULT.${10##*/}"
 if [[ "$2" == put-object ]]; then
+    if [[ "${13:-}" == --if-none-match ]]; then
+        [[ "${14}" == '*' && "$box" == "$RESULT.pins.json" ]]
+        if [[ -e "$box" ]]; then
+            echo '(PreconditionFailed)' >&2
+            exit 254
+        fi
+    fi
     cp "${12}" "$box"
     if [[ "$box" == "$RESULT.probe.json" ]]; then
         if [[ ! -e "$RESULT" ]]; then
@@ -230,15 +245,22 @@ fi
         self.execute("production_plan", "apply", False, review)
         self.assertFalse((self.root / "applied").exists())
         drift.unlink()
+        pins = self.root / "applied.pins.json"
+        self.assertEqual(
+            json.loads(pins.read_text()),
+            {"phase": "initial"},
+        )
+        previous = json.dumps({"phase": "load", "id": "a" * 32})
+        pins.write_text(previous)
         (self.root / "applied.fail").touch()
         self.execute("production_plan", "apply", False, review)
-        self.assertFalse((self.root / "applied.pins.json").exists())
+        self.assertEqual(pins.read_text(), previous)
         (self.root / "applied.fail").unlink()
         guard = self.root / "guard.json"
         guard.write_text(guard.read_text().replace('"version": 13', '"version": 12'))
         self.execute("production_plan", "apply", False, review)
         self.assertTrue((self.root / "applied").exists())
-        self.assertFalse((self.root / "applied.pins.json").exists())
+        self.assertEqual(pins.read_text(), previous)
 
     def test_worker_approval(self):
         """A full plan and an AMI refresh cannot share an approval."""
@@ -257,18 +279,83 @@ fi
         self.assertEqual(len(published["groups"]), 6)
         self.assertIn("load acknowledged", self.output)
 
+    def finish_pair(self, index, *, template_only=False):
+        """Simulate an interrupted Terraform apply, starting at one LT."""
+        template, group = [item["change"] for item in self.changes[index : index + 2]]
+        template["after"]["latest_version"] = 13
+        template.update(
+            actions=["no-op"], before=template["after"].copy(), after_unknown={}
+        )
+        policy = group["after"]["mixed_instances_policy"][0]["launch_template"][0]
+        policy["launch_template_specification"][0]["version"] = "13"
+        group["after_unknown"] = {}
+        if not template_only:
+            group.update(actions=["no-op"], before=group["after"].copy())
+
+    def test_partial_apply(self):
+        """Only already completed pairs may be ahead of the controller."""
+        self.mock_reload()
+        self.finish_pair(2)
+        review = self.execute("production_plan", "plan")
+        with patch.dict(
+            self.changes[4]["change"]["before"], image_id="ami-" + "4" * 17
+        ):
+            other = self.execute("production_plan", "plan")
+            self.execute("production_plan", "apply", False, other)
+        self.assertFalse((self.root / "applied").exists())
+        self.execute("production_plan", "apply", review=review)
+        self.assertIn("load acknowledged", self.output)
+
+    def test_split_pair(self):
+        """Only accept the adjacent version when EC2 confirms an AMI-only diff."""
+        self.mock_reload()
+        self.finish_pair(2, template_only=True)
+        self.finish_pair(4)
+        rows = [
+            {
+                "LaunchTemplateId": "lt-0123456789abcdef0",
+                "VersionNumber": number,
+                "LaunchTemplateData": {
+                    "ImageId": "ami-" + digit * 17,
+                    "UserData": "private-plan",
+                },
+            }
+            for number, digit in [(13, "1"), (12, "3")]
+        ]
+        versions = self.root / "versions.json"
+        versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
+        review = self.execute("production_plan", "plan")
+        with patch.dict(rows[0]["LaunchTemplateData"], UserData="unapproved"):
+            versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
+            self.execute("production_plan", "plan", False)
+            self.execute("production_plan", "apply", False, review)
+        with patch.dict(rows[1]["LaunchTemplateData"], ImageId="ami-" + "5" * 17):
+            versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
+            self.execute("production_plan", "apply", False, review)
+            self.assertNotIn("Plan review ID " + review, self.output)
+        self.assertFalse((self.root / "applied.probe.json").exists())
+        versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
+        group = self.changes[3]["change"]
+        spec = group["after"]["mixed_instances_policy"][0]["launch_template"][0]
+        for obj, field, value in [
+            (group["after"], "max_size", 9),
+            (spec["launch_template_specification"][0], "version", "14"),
+            (
+                spec["launch_template_specification"][0],
+                "launch_template_id",
+                "lt-wrong",
+            ),
+        ]:
+            with self.subTest(field=field), patch.dict(obj, {field: value}):
+                self.execute("production_plan", "plan", False)
+        self.execute("production_plan", "apply", review=review)
+        self.assertIn("load acknowledged", self.output)
+
     def test_recover_reload(self):
         """A reviewed no-op can finish an interrupted pin publication."""
         self.mock_reload()
-        for item in self.changes[2:]:
-            change = item["change"]
-            data = change["after"]
-            if "image_id" in data:
-                data["latest_version"] = 13
-            else:
-                policy = data["mixed_instances_policy"][0]["launch_template"][0]
-                policy["launch_template_specification"][0]["version"] = "13"
-            change.update(actions=["no-op"], before=data, after_unknown={})
+        for index in range(2, len(self.changes), 2):
+            self.finish_pair(index)
         review = self.execute("production_plan", "plan")
         with patch.dict(self.changes[2]["change"]["before"], latest_version=14):
             self.execute("production_plan", "apply", False, review)
@@ -281,9 +368,13 @@ fi
         helper = runpy.run_path(str(self.root / "scripts/worker_pins.py"))
         exchange = helper["exchange"]
         stale = {"id": "old", "phase": "check", "groups": {}}
-        with patch.dict(exchange.__globals__, transfer=lambda *_: stale), patch(
-            "time.monotonic", side_effect=[0, 1, 92]
-        ), patch("time.sleep"), self.assertRaises(TimeoutError):
+        with patch.dict(
+            exchange.__globals__, transfer=lambda *_, **kwargs: stale
+        ), patch("time.monotonic", side_effect=[0, 1, 92]), patch(
+            "time.sleep"
+        ), self.assertRaises(
+            TimeoutError
+        ):
             exchange(self.root, "check", {})
 
     def test_worker_scope(self):

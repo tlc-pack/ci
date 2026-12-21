@@ -118,7 +118,9 @@ merge the three AMI IDs. Leave Jenkins running throughout the rollout.
    The automatic push plan covers the full infrastructure and has a different
    review ID.
 2. Review the paired image and ASG template version changes for up to eight
-   worker groups and the `fleet_guard` output. The scoped plan preserves
+   worker groups and the `fleet_guard` output. An interrupted rollout may
+   also show a [remaining ASG version change](#if-a-live-update-fails).
+   The scoped plan preserves
    IAM, security groups, fleet sizes, descriptions and legacy ARM. Copy
    the worker plan review ID from the run summary.
 3. Run **apply** on the same revision with the same checkbox and review ID.
@@ -147,6 +149,9 @@ client on Jenkins' plugin classpath ([AWS SDK Minimal](https://plugins.jenkins.i
    The controller has the reverse permissions on these three objects under
    `s3://tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/`.
    The new policy grants no access to Terraform state or to build agents.
+   For interrupted updates, the deployment role also needs
+   `ec2:DescribeLaunchTemplateVersions` in us-west-2 to compare the old and
+   new versions. The plan role already has this read permission.
 2. From a trusted, clean checkout at that revision, set `JENKINS_PRIVATE_IP`
    to the controller's verified private IP. Run this from the repository
    root using your existing SSH agent and verified host key.
@@ -187,16 +192,23 @@ rows together, preserving template IDs, labels, trusted pipelines, queue
 holds and active leases. A worker connecting during the brief gap between
 the AWS update and acknowledgement may need to reconnect.
 
-- **Before apply**, the workflow waits up to 90 seconds for a fresh response
-  matching the current ASG pins. If it fails, check the controller log for
-  `tvm.ci.worker-pins`, S3 access and the installed hook. No infrastructure
-  changes have been applied by Terraform.
-- **After apply**, AWS may already be using the new AMIs. Check the logs,
-  fix connectivity and run a fresh worker-only plan. If the plan has no
-  worker changes, approve that plan to republish the applied pins. If the
-  apply was partial, reconcile the actual versions before continuing.
-  Never edit the S3 files manually. To roll back images, review a PR pinning
-  the previous AMIs and deploy them in new launch template versions.
+- **Before apply**, the workflow waits up to 90 seconds for a fresh reply.
+  It [creates an initial marker only if no saved pins exist](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
+  If Jenkins cannot read the object, check S3 access and the controller
+  log for `tvm.ci.worker-pins`. A full controller deployment can supersede
+  an older snapshot. Jenkins keeps the newer settings and reports them.
+- **After an interruption**, run a fresh worker-only **plan**, review it,
+  then run **apply** with the new ID. Jenkins may lag behind groups that
+  already reached the reviewed AMI. Pending groups must still match their
+  current ASG pins. A plan with zero changes republishes the applied settings.
+- **If only the template updated**, the workflow can finish the ASG switch
+  to the next numeric version of the same template. Both plan and apply
+  compare the two versions in EC2. Only the image may differ and the new
+  image must match the reviewed AMI. Other differences require separate
+  review. Never edit the S3 files manually.
+
+To roll back, review a PR pinning the previous AMIs and deploy them in new
+launch template versions.
 
 ### Full fleet configuration changes
 
