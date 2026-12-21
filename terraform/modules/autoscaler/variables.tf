@@ -17,7 +17,7 @@ variable "autoscaler_name" {
 
 variable "agent_instance_type" {
   default     = "c4.2xlarge"
-  type = string
+  type        = string
   description = "The instance type runners will be created on."
 }
 
@@ -55,6 +55,26 @@ variable "on_demand_percentage_above_base_capacity" {
 }
 
 variable "additional_instance_types" {
+  type    = list(string)
+  default = []
+}
+
+variable "ami_id" {
+  type    = string
+  default = null
+}
+
+variable "worker_boot" {
+  type    = string
+  default = null
+}
+
+variable "prepare_guard" {
+  type    = string
+  default = ""
+}
+
+variable "suspended_processes" {
   type    = list(string)
   default = []
 }

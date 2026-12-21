@@ -1,10 +1,27 @@
 packer {
   required_plugins {
     amazon = {
-      version = ">= 1.2.0"
+      version = "= 1.8.4"
       source  = "github.com/hashicorp/amazon"
     }
   }
+}
+
+# The workflow supplies the same timestamp for all three builds. For standalone
+# builds, retain family lookup unless an exact parent build was specified.
+variable "source_buildtime" {
+  type    = string
+  default = "*"
+}
+
+locals {
+  catalog = jsondecode(file("../../../terraform/fleet/catalog.json"))
+  cache_id = sha256(jsonencode(local.catalog.images))
+  cache_images = distinct([
+    for stage in local.catalog.stages :
+    "${replace(stage.repository, "docker-hub/", "")}@${local.catalog.images[stage.repository]}"
+    if stage.label != "ARM-GRAVITON3"
+  ])
 }
 
 variable "buildtime" {
@@ -13,24 +30,27 @@ variable "buildtime" {
 
 source "amazon-ebs" "jenkins_gpu_image" {
   instance_type        = "g4dn.xlarge"
-  access_key = var.aws_access_key  
-  secret_key =  var.aws_secret_key
   communicator        = "ssh"
+  temporary_security_group_source_public_ip = true
   ami_name          = "${var.image_prefix}-x64-v${var.buildtime}"
   tags = {
     image_family = "${var.image_prefix}-x64"
+    tvm_cache = local.cache_id
   }
   launch_block_device_mappings {
     device_name = "/dev/sda1"
     # Match the stock AMI root volume.
     volume_size = 100
     volume_type = "gp3"
+    encrypted             = true
     delete_on_termination = true
   }
   source_ami_filter {
     filters = {
     virtualization-type = "hvm"
     "tag:image_family" = "${var.source_image_family}-x64"
+    name = "${var.source_image_family}-x64-v${var.source_buildtime}"
+    "tag:tvm_cache" = local.cache_id
     root-device-type = "ebs"
     }
     owners = ["self"]
@@ -62,9 +82,13 @@ build {
     execute_command = "echo 'ubuntu' | {{.Vars}} sudo -S -E bash '{{.Path}}'"
     inline = [
       "set -eu",
-      "systemctl restart docker",
-      "test -s /etc/jenkins/docker-cache-images",
-      "while IFS= read -r image; do docker image inspect \"$image\"; done < /etc/jenkins/docker-cache-images"
+      "systemctl restart docker"
     ]
+  }
+
+  provisioner "shell" {
+    environment_vars = ["DOCKER_CACHE_IMAGES=${join(" ", local.cache_images)}"]
+    execute_command = "{{.Vars}} sudo -E bash '{{.Path}}'"
+    scripts = ["${path.root}/../../scripts/verify-docker-cache.sh"]
   }
 }

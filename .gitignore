@@ -1,0 +1,14 @@
+# Jenkins deployment files
+/jenkins/tfstate
+/jenkins/ansible_inventory.txt
+/jenkins/fleet_config.yaml
+/jenkins/fleet_guard.json
+/jenkins/persistent_agent_config.yaml
+/jenkins/global_node_access_private_key
+
+# Generated AMI patches
+/packer/fleet-amis-*.patch
+
+# Python caches
+/jenkins/**/__pycache__/
+/packer/**/__pycache__/

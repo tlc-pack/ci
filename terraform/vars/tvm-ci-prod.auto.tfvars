@@ -61,7 +61,7 @@ autoscaler_types = {
     agent_instance_type                      = "r6a.xlarge"
     labels                                   = "CPU-SMALL-SPOT"
     min_size                                 = 0
-    max_size                                 = 100
+    max_size                                 = 200
     on_demand_percentage_above_base_capacity = 30
     on_demand_base_capacity                  = 0
   }
@@ -129,3 +129,9 @@ ecr_repositories = [
 domain_name       = "ci.tlcpack.ai"
 ebs_vol_size      = 500
 ebs_jobs_vol_size = 1500
+
+fleet_amis = {
+  cpu = "ami-00f84663e6087a8c7"
+  gpu = "ami-0558242177fcdc739"
+  arm = "ami-0330c9d62d0011782"
+}

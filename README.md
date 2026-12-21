@@ -4,6 +4,9 @@ This repository holds the configuration as code for the CI of the upstream TVM p
 
 For issues and bug reports, please send them to https://github.com/apache/tvm/issues instead of this repo.
 
+See the [TVM and TIRX fleet runbook](terraform/README.md) to verify a checkout, adopt
+existing AWS resources, deploy Jenkins, and troubleshoot worker provisioning.
+
 ## CI Diagram
 
 This details the individual parts that interact in TVM's CI. For details on operations, see https://github.com/tlc-pack/ci.
@@ -98,9 +101,7 @@ Restarting Jenkins is an occasional but necessary service interruption. To minim
    <p style="text-align: center; padding: 10px; background-color: #dc5f5f; font-weight: bold; color: white; border-radius: 8px;">Jenkins will restart on 3/22/22 at 10 AM PDT (<a style="color: #c4e9ff" href="https://discuss.tvm.apache.org/t/ci-jenkins-restart-tuesday-3-21-22/12366/2">details</a>)</p>
    ````
 1. Save a list of in-flight jobs (i.e. by saving the webpage at ci.tlcpack.ai to disk)
-2. Ensure the latest Terraform defintions have been applied via the [`terraform_apply.yml`](/.github/workflows/terraform_apply.yml) workflow
-    1. Pull the Terraform output to the head node by running [`prepare.yml`](https://github.com/tlc-pack/ci/actions/workflows/prepare.yml)
-    2. Trigger a `workflow_dispatch` event [`deploy.yml`](https://github.com/tlc-pack/ci/actions/workflows/deploy.yml)
+2. Follow the [fleet rollout](terraform/README.md#deploy-or-update) to apply Terraform, prepare Jenkins and deploy the same revision.
 3. Wait for Jenkins to come up (5-ish minutes)
 4. Cancel any jobs that Jenkins re-queued (due to [this issue](https://issues.jenkins.io/browse/JENKINS-51936) Jenkins may re-schedule old jobs). Restart any jobs that sent webhooks while Jenkins was down. These JavaScript snippets can help:
     ```javascript
@@ -146,7 +147,7 @@ Dashboards of CI data can be found:
 
 ## Troubleshooting Jenkins
 
-- If the `Build Queue` section on https://ci.tlcpack.ai/ is filled with jobs, hover over them to see their time in queue. If it is longer than a few minutes, it is likely that the CI autoscalers are at capacity. Verify this by comparing the fleet size under `EC2 Fleet Status` at the bottom and the limits set in https://ci.tlcpack.ai/configureClouds/.
+- For long waits in the Jenkins build queue, [check fleet demand, holds and stage assignment](terraform/README.md#if-a-job-waits) before changing capacity.
 
 - If Jenkins is slow or unresponsive, SSH into the head node and restart Jenkins manually via:
 

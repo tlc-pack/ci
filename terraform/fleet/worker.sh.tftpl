@@ -1,0 +1,116 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin AWS_REGION=${region} AWS_PAGER=""
+umask 077
+stage=start
+report() { printf 'TVM-FLEET-%s %s\n' '3020' "$1" > /dev/console; }
+finish() {
+    rc=$?
+    trap - EXIT
+    set +e
+    if [[ $rc != 0 ]]; then report "FAIL-$stage"; fi
+    # Give the Nitro console stream time to publish the final status.
+    sleep 150
+    systemctl poweroff --no-block
+}
+trap finish EXIT
+stage=guard
+${guard}
+report GUARD
+stage=bridge
+(
+  rule_hits() {
+    iptables -w 5 -nvxL DOCKER-USER |
+      awk '$3=="REJECT" && $6=="docker0" && /tvm-v40-imds-test/ {n++; hits=$1}
+           END {if(n!=1) exit 1; print hits}'
+  }
+
+  d=$(mktemp -d)
+  tag="tvm-bridge-check:$${d##*.}"
+  trap 'rm -f "$d/check"; rmdir "$d"' EXIT
+  gcc -static -Os -x c -o "$d/check" - <<<'
+#include <arpa/inet.h>
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+  int fd=socket(AF_INET,SOCK_STREAM,0);
+  struct sockaddr_in dst={.sin_family=AF_INET,.sin_port=htons(80)};
+  if(fd<0 || inet_pton(AF_INET,"169.254.169.254",&dst.sin_addr)!=1) return 2;
+  alarm(5);
+  if(connect(fd,(struct sockaddr *)&dst,sizeof dst)==0) {
+    close(fd);
+    puts("REACHABLE");
+    return 1;
+  }
+  if(errno==ECONNREFUSED) { puts("REFUSED"); return 0; }
+  perror("Unexpected result");
+  return 2;
+}
+'
+  chmod 755 "$d/check"
+  tar -C "$d" -cf - check | docker image import - "$tag" >/dev/null
+  trap 'docker image rm "$tag" >/dev/null || echo "Cleanup needed: $tag"; rm -f "$d/check"; rmdir "$d"' EXIT
+
+  before=$(rule_hits)
+  rc=0
+  sudo -H -u jenkins docker --host unix:///var/run/docker.sock run --rm --pull=never --network bridge --read-only \
+    --cap-drop ALL --user 65534:65534 "$tag" /check || rc=$?
+  after=$(rule_hits)
+  echo "Probe exit $rc; rule hits $before -> $after"
+
+  (( rc == 0 && after > before ))
+)
+report BRIDGE
+stage=identity
+stage=isolation
+iptables -w 5 -I INPUT 1 -i docker0 -j REJECT
+for dst in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+    iptables -w 5 -I DOCKER-USER 2 -i docker0 -d "$dst" -j REJECT
+done
+for dst in ${dns} 169.254.169.253; do
+    for proto in tcp udp; do
+        iptables -w 5 -I DOCKER-USER 2 -i docker0 -d "$dst" -p "$proto" --dport 53 -j RETURN
+    done
+done
+test "$(docker network inspect bridge --format '{{.EnableIPv6}}')" = false
+/usr/local/sbin/tvm-v40-bridge --check >/dev/null
+stage=agent
+test "$(findmnt -n -o FSTYPE -T /run)" = tmpfs
+test ! -e /run/tvm-stage
+install -m 0700 -d -o jenkins -g jenkins /run/tvm-stage
+set -C
+test -x /usr/bin/docker
+test ! -e /usr/local/bin/docker
+cat > /usr/local/bin/docker <<'TVM_WRAPPER'
+#!/bin/bash
+set -eu
+if [[ $${1:-} == pull ]]; then
+    [[ $# == 2 ]] || exit 40
+    read -r pin < /run/tvm-stage/image
+    case "$pin" in
+${pins}
+      *) exit 40 ;;
+    esac
+    resolved="${registry}/$pin"
+    [[ $2 != "$resolved" ]] || exec /usr/bin/docker pull "$resolved"
+    [[ $pin != docker-hub/tlcpack/ci-manylinux-* ]] || exit 40
+    tag="${registry}/$${pin%@*}:${tag}"
+    [[ $2 == "$tag" ]] || exit 40
+    /usr/bin/docker pull "$resolved"
+    image_id=$(/usr/bin/docker image inspect --format '{{.Id}}' "$resolved")
+    exec /usr/bin/docker tag "$image_id" "$tag"
+fi
+exec /usr/bin/docker "$@"
+TVM_WRAPPER
+chmod 0755 /usr/local/bin/docker
+test ! -e /home/jenkins/.ssh
+install -d -m 0700 -o jenkins -g jenkins /home/jenkins/.ssh
+printf '%s\n' 'from="${head}",restrict ${key}' > /home/jenkins/.ssh/authorized_keys
+chmod 0600 /home/jenkins/.ssh/authorized_keys
+chown jenkins:jenkins /home/jenkins/.ssh/authorized_keys
+systemctl is-active --quiet ssh.service
+host=$(awk '$1=="ssh-ed25519" {print $2; exit}' /etc/ssh/ssh_host_ed25519_key.pub)
+[[ $host =~ ^[A-Za-z0-9+/]{68}$ ]]
+report "READY-$host"
+trap - EXIT

@@ -1,11 +1,14 @@
 [Unit]
 Description="TVM Jenkins Docs Agent Service"
 After=docker.service
+RequiresMountsFor=/var/jenkins/persistent_data
 BindsTo=docker.service
 ReloadPropagatedFrom=docker.service
 
 [Service]
 TimeoutStartSec=0
+ExecStartPre=/usr/bin/findmnt -rn -M /var/jenkins/persistent_data -t xfs -O rw
+ExecStartPre=/bin/sh -ec '/usr/bin/docker network inspect jenkins >/dev/null || /usr/bin/docker network create jenkins || /usr/bin/docker network inspect jenkins >/dev/null'
 ExecStart=/usr/bin/docker run --rm --name %N \
                               --mount type=bind,source=/var/jenkins/docs_home,target=/var/jenkins_home \
                               --mount type=bind,source=/var/jenkins/persistent_data/userContent/docs,target=/var/docs \

@@ -1,68 +1,101 @@
 name: packer
+
 on:
   push:
     paths:
       - packer/**
-    branches:
-      - main
+      - terraform/fleet/catalog.json
+    branches: [main]
   workflow_dispatch:
+    # checkov:skip=CKV_GHA_7:Only a validated 14-digit build ID can select a completed build for patch regeneration.
+    inputs:
+      existing_build:
+        description: 'Optional UTC build ID (YYYYMMDDhhmmss). Only regenerate the patch for this completed build.'
+        required: false
+        type: string
   schedule:
-  - cron: "0 0 * * 0"
+    - cron: "0 0 * * 0"
 
+permissions:
+  contents: read
 
+# Let Packer finish cleaning up its temporary EC2 resources.
 concurrency:
   group: packer_build
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    if: github.repository == 'tlc-pack/ci' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: ./packer
     env:
-      PKR_VAR_aws_access_key: ${{ secrets.PACKER_AWS_ACCESS_KEY_ID }}
-      PKR_VAR_aws_secret_key: ${{ secrets.PACKER_AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: us-west-2
+      AWS_PAGER: ""
+      CHECKPOINT_DISABLE: "1"
     steps:
-      -
-        name: Pull repository
-        uses: actions/checkout@v4
-      -
-        name: Set up Packer
-        uses: hashicorp/setup-packer@v3
-      -
-        name: Check Docker cache provisioning
-        run: |
-          bash -n scripts/preload-docker-images.sh
-          bash -n scripts/jenkins-docker-cleanup.sh
-          python3 -m unittest discover -s tests -v
-      -
-        name: Build AWS base AMI
-        run: |
-          set -euxo pipefail
-          packer init base-images/aws
-          packer validate base-images/aws
-          packer build base-images/aws
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select one AMI build ID
         env:
-          PKR_VAR_image_prefix: ci-base
-      -
-        name: Build stock Jenkins agent
+          EXISTING_BUILD: ${{ inputs.existing_build }}
         run: |
-          set -euxo pipefail
-          packer init jenkins-agents/stock
-          packer validate jenkins-agents/stock
-          packer build jenkins-agents/stock
+          id=${EXISTING_BUILD:-$(date -u +%Y%m%d%H%M%S)}
+          [[ "$id" =~ ^[0-9]{14}$ ]] || { echo 'Invalid UTC build ID'; exit 1; }
+          echo "PKR_VAR_buildtime=$id" >> "$GITHUB_ENV"
+          echo "### Worker AMI build ID $id" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3
+        if: inputs.existing_build == ''
+        with:
+          version: '1.16.3'
+      - name: Validate cache and Packer templates
+        if: inputs.existing_build == ''
+        run: scripts/validate.sh
+      - name: Build base, stock and GPU AMIs
+        if: inputs.existing_build == ''
         env:
-          PKR_VAR_source_image_family: ci-base
-          PKR_VAR_image_prefix: jenkins-stock-agent
-      -
-        name: Build GPU Jenkins agent
+          AWS_ACCESS_KEY_ID: ${{ secrets.PACKER_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PACKER_AWS_SECRET_ACCESS_KEY }}
         run: |
-          set -euxo pipefail
-          packer init jenkins-agents/gpu
-          packer validate jenkins-agents/gpu
-          packer build jenkins-agents/gpu
+          set -euo pipefail
+          [[ $(aws sts get-caller-identity --query Account --output text) == 477529581014 ]]
+          PKR_VAR_image_prefix=ci-base packer build base-images/aws
+          export PKR_VAR_source_buildtime="$PKR_VAR_buildtime"
+          PKR_VAR_source_image_family=ci-base PKR_VAR_image_prefix=jenkins-stock-agent \
+            packer build jenkins-agents/stock
+          PKR_VAR_source_image_family=jenkins-stock-agent PKR_VAR_image_prefix=jenkins-gpu-agent \
+            PKR_VAR_nvidia_driver_version=570 packer build jenkins-agents/gpu
+      - name: Verify AWS images and propose Terraform pins
         env:
-          PKR_VAR_source_image_family: jenkins-stock-agent
-          PKR_VAR_image_prefix: jenkins-gpu-agent
-          PKR_VAR_nvidia_driver_version: "570"
+          AWS_ACCESS_KEY_ID: ${{ secrets.PACKER_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PACKER_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          patch="fleet-amis-$PKR_VAR_buildtime.patch"
+          for attempt in 1 2 3; do
+            if python3 -IB scripts/fleet_amis.py --build "$PKR_VAR_buildtime" > "$patch"; then
+              break
+            fi
+            if [[ $attempt == 3 ]]; then exit 1; fi
+            sleep 10
+          done
+          if [[ ! -s $patch ]]; then
+            echo "These three AMIs are already pinned." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git -C .. apply --check "packer/$patch"
+          {
+            echo '```diff'
+            cat "$patch"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "AMI_PATCH=$patch" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: env.AMI_PATCH != ''
+        with:
+          name: fleet-amis-${{ github.run_id }}-${{ github.run_attempt }}
+          path: packer/${{ env.AMI_PATCH }}
+          if-no-files-found: error

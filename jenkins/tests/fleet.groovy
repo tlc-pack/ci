@@ -1,0 +1,374 @@
+// Offline mock of a complete boot, assignment and consumption. No network calls.
+def cl = new GroovyClassLoader(this.class.classLoader)
+def add = { cl.parseClass(it) }
+add('''package hudson.model
+class Node {enum Mode {EXCLUSIVE}}
+class Queue { static class BuildableItem {long id;def task,assignedLabel} }
+class Computer {def node,delegatedLauncher,channel,online=true,idle=true,acceptingTasks=true,executors=[]}
+class TaskListener {static def NULL=new TaskListener()}
+''')
+add('''package hudson.model.queue
+abstract class CauseOfBlockage {abstract String getShortDescription()}
+class QueueTaskDispatcher {
+    static def list=[]
+    static def all(){list}
+    CauseOfBlockage canTake(hudson.model.Node n,hudson.model.Queue.BuildableItem i){null}
+}''')
+add('''package hudson.slaves
+class ComputerListener {
+    static def hook
+    void preLaunch(hudson.model.Computer c,hudson.model.TaskListener t){}
+    void register(){hook=this}
+}''')
+add('''package hudson
+class AbortException extends IOException {AbortException(String reason){super(reason)}}
+class FilePath {
+    static boolean failAfterDelivery
+    static int sessionWrites
+    String path
+    def channel
+    FilePath(def c,String p){channel=c;path=p}
+    boolean isDirectory(){path=='/run/tvm-stage'}
+    String readLink(){null}
+    boolean exists(){channel.containsKey(path)}
+    void chmod(int mode){assert mode==384}
+    String getRemote(){path}
+    String readToString(){channel[path]}
+    void delete(){channel.remove(path)}
+    def createTempFile(String p,String s){child(p+'fixture'+s)}
+    void renameTo(def p){
+        assert !p.exists()
+        channel[p.path]=channel.remove(path)
+        if(failAfterDelivery) throw new IOException("delivery interrupted")
+    }
+    def createLauncher(def listener){this}
+    def launch(){this}
+    def cmds(String... args){
+        assert args.toList()==['/usr/bin/mv','-fT','--',path+'/session-fixture.tmp',path+'/credentials']
+        assert channel[args[3]] && channel[args[4]]
+        channel[args[4]]=channel.remove(args[3])
+        this
+    }
+    def quiet(boolean value){assert value;this}
+    int join(){0}
+    def child(String n){new FilePath(channel,path+'/'+n)}
+    void write(String text,String encoding){
+        assert encoding=='UTF-8'
+        if(path.endsWith('.tmp')) sessionWrites++
+        channel[path]=text
+    }
+}
+''')
+add('''package hudson.plugins.sshslaves.verifiers
+class ManuallyProvidedKeyVerificationStrategy {
+    ManuallyProvidedKeyVerificationStrategy(String k) { assert k.startsWith("ssh-ed25519 ") }
+}''')
+add('''package hudson.plugins.sshslaves
+class SSHLauncher {
+    def credentialsId="jenkins", port=22, host="10.100.1.4"
+    def prefixStartSlaveCmd="exit 73 && ", sshHostKeyVerificationStrategy
+}''')
+add('package jenkins.model; class Jenkins {static def instance; static def get(){instance}}')
+add('package jenkins.scm.api; class SCMRevisionAction {}')
+add('package org.jenkinsci.plugins.workflow.actions; class LabelAction {}; class ThreadNameAction {}')
+add('''package org.jenkinsci.plugins.workflow.support.steps
+class ExecutorStepExecution {
+    static class PlaceholderTask { def node; def ownerExecutable }
+}''')
+add('''package jenkins.util
+class Timer {
+    static long now=1000000L
+    static def tick
+    static def get(){new Timer()}
+    def scheduleWithFixedDelay(def t,def a,def b,def u){tick=t}
+}''')
+add('''package com.amazon.jenkins.ec2fleet
+class EC2FleetNode extends hudson.model.Node {
+    def cloudName,nodeName,labelString,comp
+    def mode=hudson.model.Node.Mode.EXCLUSIVE,maxTotalUses=1,numExecutors=1,usesRemaining=1
+    def toComputer(){comp}
+    void decrementUsesRemaining(){assert usesRemaining==1;usesRemaining--}
+}''')
+add('''package com.amazonaws.services.ec2.model
+class DescribeInstancesRequest {def withInstanceIds(String id){this}}
+class GetConsoleOutputRequest {def withInstanceId(String id){this};def withLatest(boolean v){assert v;this}}
+''')
+add('''package com.amazonaws.services.securitytoken.model
+class AssumeRoleRequest {
+    String policy
+    Map tags
+    def withRoleArn(String r){assert r.endsWith('role/tvm-ci-stage-3020');this}
+    def withRoleSessionName(String r){assert r.startsWith('tvm-476-');this}
+    def withDurationSeconds(int t){assert t==3600;this}
+    def withPolicy(String p){assert p.contains('tvm/PR-22222/4/cpu/dist/');policy=p;this}
+    def withTags(def t){tags=t.collectEntries{[(it.key):it.value]};this}
+}
+class Tag {String key,value;def withKey(String v){key=v;this};def withValue(String v){value=v;this}}
+''')
+def service = { pkg, name->
+    add('package com.amazonaws.services.'+pkg+'; class '+name+''' {
+      static def mock
+      static def standard(){new '''+name+'''()}
+      def withRegion(String v){assert v=='us-west-2';this}
+      def build(){mock}
+    }''')
+    cl.loadClass('com.amazonaws.services.' + pkg + '.' + name)
+}
+def ec2 = service('ec2', 'AmazonEC2ClientBuilder')
+def sts = service('securitytoken', 'AWSSecurityTokenServiceClientBuilder')
+def clock = cl.loadClass('jenkins.util.Timer')
+def filePath = cl.loadClass('hudson.FilePath')
+def count = 0
+def failSts = true
+def scope
+def duringRequest = {}
+sts.mock = new Expando(assumeRole: { req ->
+    count++
+    if (failSts) {
+        throw new IOException('STS temporarily unavailable')
+    }
+    assert req.tags == [TvmStage:'cpu.build', TvmRun:'tvm/PR-22222/4']
+    if (!scope) {
+        scope = req.policy
+    }
+    assert req.policy == scope
+    duringRequest()
+    [credentials:[accessKeyId:'test', secretAccessKey:'fixture', sessionToken:'example'+count,
+                  expiration:[time:clock.now + 3600000L]]]
+})
+// Use fixture hashes and a controllable clock only in the in-memory test copy.
+def script = new File(args[0]).text.replace('System.currentTimeMillis()', 'jenkins.util.Timer.now')
+def encoded = (script =~ /new String\('([A-Za-z0-9+\/=]+)'\.decodeBase64/)[0][1]
+def cfg = new groovy.json.JsonSlurperClassic().parseText(new String(encoded.decodeBase64(), 'UTF-8'))
+def sha = { String v->java.security.MessageDigest.getInstance('SHA-256').digest(v.bytes).encodeHex().toString() }
+cfg.files.keySet().each { cfg.files[it] = sha(it) }
+cfg.helpers.keySet().each { cfg.helpers[it] = sha(it + '-helper') }
+script = script.replace(encoded, groovy.json.JsonOutput.toJson(cfg).bytes.encodeBase64().toString())
+def cause = cl.parseClass('package jenkins.branch; class BranchEventCause {}').newInstance()
+def taskClass = cl.loadClass('org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$PlaceholderTask')
+def itemClass = cl.loadClass('hudson.model.Queue$BuildableItem')
+def make = { row, branch, suffix, number->
+    def repo = row.job == 'tvm-tirx' ? 'tvm-tirx' : 'tvm'
+    def scm = new Expando(id:'gh', repoOwner:'apache', repository:repo, apiUri:'https://api.github.com')
+    def rev = new Expando(head:new Expando(name:branch, target:[name:'main'], isMerge: { false }),
+        pullHash:'b' * 40,baseHash:'a' * 40,hash:cfg.docsFirstRevision)
+    def run = new Expando(
+        parent:[fullName:row.job + '/' + branch, lastBuild:[number:number], parent:[sources:[[source:scm]]]],
+        causes:[cause],number:number,result:null,isBuilding: { true },startTimeInMillis:13000L,
+        getAction: { c->[revision:rev, sourceId:'gh'] },
+        execution:[script:row.job, loadedScripts:[helper:repo + '-helper']])
+    def blocks = row.threads.collect { t ->
+        new Expando(getAction: { c ->
+            c.simpleName == 'ThreadNameAction' ? [threadName:t] : [displayName:'Branch']
+        })
+    }
+    blocks.add(new Expando(getAction: { c->c.simpleName == 'ThreadNameAction' ? null : [displayName:row.stage] }))
+    def item = itemClass.newInstance(id:476L, task:taskClass.newInstance(), assignedLabel:[name:row.label + suffix])
+    item.task.node = new Expando(execution:[owner:[executable:run]], enclosingBlocks:blocks)
+    item.task.ownerExecutable = run
+    item
+}
+
+def iid = 'i-123456789abcdef01'
+def cloud = cfg.groups.find { n, g->g.label == 'CPU-SPOT' }.key
+def group = cfg.groups[cloud]
+def inst = new Expando(instanceId:iid, imageId:group.ami, state:[name:'running'],
+    tags:[[key:'aws:autoscaling:groupName', value:cloud], [key:'aws:ec2launchtemplate:id', value:group.template],
+          [key:'aws:ec2launchtemplate:version', value:group.version.toString()]],
+    privateIpAddress:'10.100.1.4',vpcId:cfg.vpc,subnetId:cfg.subnets[0],
+    securityGroups:[[groupId:cfg.sg]],iamInstanceProfile:[arn:cfg.profile],
+    metadataOptions:[httpTokens:'required', httpPutResponseHopLimit:1, httpProtocolIpv6:'disabled'])
+def console = 'TVM-FLEET-3020 READY-AAAAC3NzaC1lZDI1NTE5AAAAI' + 'a' * 43
+ec2.mock = new Expando(describeInstances: { r->[reservations:[[ownerId:'477529581014', instances:[inst]]]] },
+    getConsoleOutput: { r->[output:console.bytes.encodeBase64().toString()] })
+def node = cl.loadClass('com.amazon.jenkins.ec2fleet.EC2FleetNode').newInstance(
+    cloudName:cloud, nodeName:iid, labelString:'CPU-SPOT')
+def ssh = cl.loadClass('hudson.plugins.sshslaves.SSHLauncher').newInstance()
+def newChannel = { [mock:true] }
+def channel = newChannel()
+def comp = cl.loadClass('hudson.model.Computer').newInstance(node:node, delegatedLauncher:ssh, channel:channel)
+node.comp = comp
+def item = make(cfg.catalog['cpu.build'], 'PR-22222', '-SPOT', 4)
+item.task.ownerExecutable.result = 'SUCCESS'
+def cancelled = []
+def queue = new Expando(items:[item], scheduleMaintenance: { },cancel:{ i -> cancelled.add(i) })
+def nodes = [(iid):node]
+cl.loadClass('jenkins.model.Jenkins').instance = new Expando(
+    getNode: { id -> nodes[id] }, queue:queue, isQuietingDown: { false })
+cl.parseClass(script).newInstance().run()
+def boot = cl.loadClass('hudson.slaves.ComputerListener').hook
+def gate = cl.loadClass('hudson.model.queue.QueueTaskDispatcher').list.first()
+def tick = cl.loadClass('jenkins.util.Timer').tick
+assert gate.canTake(node, item)
+inst.publicIpAddress = '192.0.2.10'
+try {
+    boot.preLaunch(comp, null)
+    assert false
+} catch (IOException expected) {
+    // Public workers must be rejected before a session is issued.
+    assert count == 0
+}
+tick.run()
+assert count == 0 && channel.size() == 1
+inst.publicIpAddress = null
+boot.preLaunch(comp, null)
+assert ssh.sshHostKeyVerificationStrategy && ssh.prefixStartSlaveCmd.contains('AWS_SHARED_CREDENTIALS_FILE')
+tick.run()
+assert count == 1 && channel.size() == 1 && gate.canTake(node,item)
+failSts = false
+tick.run()
+assert count == 1
+clock.now += 30000L
+filePath.failAfterDelivery = true
+tick.run()
+assert count == 2 && gate.canTake(node,item) && !comp.acceptingTasks && node.usesRemaining == 0
+assert channel['/run/tvm-stage/claimed'] == '476' && channel['/run/tvm-stage/credentials']
+filePath.failAfterDelivery = false
+def original = node
+inst.instanceId = 'i-123456789abcdef02'
+node = original.class.newInstance(cloudName:cloud,nodeName:inst.instanceId,labelString:'CPU-SPOT')
+nodes[node.nodeName] = node
+channel = newChannel()
+comp = comp.class.newInstance(node:node, delegatedLauncher:ssh.class.newInstance(), channel:channel)
+node.comp = comp
+boot.preLaunch(comp,null)
+clock.now += 30000L
+tick.run()
+assert gate.canTake(original,item) && !gate.canTake(node,item) && count == 3 && channel.size() == 4
+def credentials = '/run/tvm-stage/credentials'
+assert channel[credentials].contains('aws_session_token=example3')
+println 'PASS STS backoff, failed delivery retirement and reassignment to a fresh worker'
+item.id = 477L
+assert gate.canTake(node, item)
+item.id = 476L
+node.usesRemaining = 0
+assert gate.canTake(node, item)
+queue.items = []
+comp.idle = false
+comp.acceptingTasks = false
+def unit = [work:item.task,context:[item:item]]
+def executor = [currentExecutable:[parent:item.task],currentWorkUnit:unit]
+comp.executors = [executor]
+// Jenkins changes the running task label to the agent name.
+item.assignedLabel = [name:node.nodeName]
+clock.now += 49*60000L
+tick.run()
+assert count == 3
+clock.now += 60000L
+unit.context.item = [id:999L]
+tick.run()
+unit.context.item = item
+executor.currentExecutable = [parent:new Object()]
+tick.run()
+executor.currentExecutable = [parent:item.task]
+item.task.ownerExecutable.execution.script = 'modified'
+tick.run()
+item.task.ownerExecutable.execution.script = 'tvm-cpu'
+assert count == 3
+failSts = true
+tick.run()
+assert count == 4 && channel[credentials].contains('example3')
+failSts = false
+clock.now += 30000L
+tick.run()
+assert count == 5 && channel[credentials].contains('example5') && channel.size()==4
+clock.now += 50*60000L
+tick.run()
+assert count == 6 && channel[credentials].contains('example6')
+clock.now += 50*60000L
+tick.run()
+assert count == 7 && channel[credentials].contains('example7')
+clock.now += 50*60000L
+def writesBeforeCompletion = filePath.sessionWrites
+duringRequest = { comp.executors = [] }
+tick.run()
+assert count == 8 && filePath.sessionWrites == writesBeforeCompletion
+assert channel[credentials].contains('example7') && channel.size()==4
+clock.now += 30000L
+tick.run()
+assert count == 8
+comp.executors = [executor]
+comp.channel = newChannel()
+tick.run()
+assert count == 8 && comp.channel.size()==1
+println 'PASS renewal scope, task and channel binding, transient outage and completion during renewal'
+println 'PASS boot, key pin, single assignment and reuse rejection'
+
+def router = cl.loadClass('FleetRoutes3020')
+cfg.acceptAfter = 12345L
+int total = 0
+cfg.catalog.each { kind, row->
+    ['main', 'PR-9999'].each { branch->
+        ['', '-SPOT'].each { suffix->
+            def entry = make(row, branch, suffix, 12)
+            def run = entry.task.ownerExecutable
+            def route = router.identify(entry, cfg)
+            assert route && route.kind == kind && route.label == row.label + suffix
+            assert route.root == (row.job == 'tvm-tirx' ? 'tvm/tvm-tirx/' : 'tvm/') + branch + '/12'
+            run.parent.lastBuild.number = 13
+            if(branch == 'main') {
+                assert router.identify(entry,cfg) == route
+            } else {
+                assert !router.identify(entry,cfg)
+            }
+            run.parent.lastBuild.number = 12
+            assert route.policy.size() <= 2048 && !route.policy.contains('__ROOT__')
+            run.result = 'SUCCESS'
+            assert route == router.identify(entry, cfg)
+            run.result = 'FAILURE'
+            assert !router.identify(entry, cfg)
+            run.result = null
+            run.startTimeInMillis = 0
+            assert !router.identify(entry, cfg)
+            run.startTimeInMillis = 13000L
+            run.execution.script = 'modified'
+            assert !router.identify(entry, cfg)
+            run.execution.script = row.job
+            run.execution.loadedScripts.helper = 'modified'
+            assert !router.identify(entry, cfg)
+            assert !router.identify(make(row, 'PR-21219', suffix, 12), cfg)
+            total++
+        }
+    }
+}
+assert total == 52
+def docs = [job:'tvm-tirx', label:'CPU', stage:'Deploy Docs', threads:[]]
+def deploy = { branch, n->make(docs, branch, '', n) }
+def first = cfg.docsFirstBuild
+def current = deploy('main', first)
+def route = router.identify(current, cfg)
+assert route.kind == 'tirx.deploy' && route.root == 'tvm/tvm-tirx/main/' + first
+def policy = new groovy.json.JsonSlurperClassic().parseText(route.policy)
+def allows = policy.Statement.findAll { it.Effect == 'Allow' }
+assert allows*.Action == ['s3:ListBucket', 's3:GetObject']
+assert allows[1].Resource == cfg.bucket + '/' + route.root + '/docs/docs.tgz'
+assert !router.identify(deploy('PR-290', first), cfg)
+assert !router.identify(deploy('main', first - 1), cfg)
+assert router.identify(deploy('main', first + 1), cfg)
+current.task.ownerExecutable.getAction(null).revision.hash = 'f' * 40
+assert !router.identify(current, cfg)
+current = deploy('main', first)
+current.task.ownerExecutable.causes = []
+assert !router.identify(current, cfg)
+def tvmDocs = [job:'tvm-gpu', label:'CPU', stage:'Deploy', threads:['Deploy Docs']]
+current = make(tvmDocs, 'main', '', 5387)
+route = router.identify(current, cfg)
+assert route.kind == 'tvm.deploy' && route.root == 'tvm/main/5387'
+policy = new groovy.json.JsonSlurperClassic().parseText(route.policy)
+allows = policy.Statement.findAll { it.Effect == 'Allow' }
+assert allows*.Action == ['s3:GetObject']
+assert allows[0].Resource == cfg.bucket + '/tvm/main/5387/docs/docs.tgz'
+assert !router.identify(make(tvmDocs, 'PR-21263', '', 5387), cfg)
+assert !router.identify(make(tvmDocs, 'main', '-SPOT', 5387), cfg)
+assert !router.identify(make(tvmDocs + [threads:['other']], 'main', '', 5387), cfg)
+assert !router.identify(make(tvmDocs + [job:'tvm-tirx'], 'main', '', 5387), cfg)
+def staleDocs = [deploy('main',first),make(tvmDocs,'main','',5387)]
+staleDocs.each { it.task.ownerExecutable.parent.lastBuild.number++ }
+queue.items = staleDocs + [deploy('main',first+1),make(tvmDocs,'main','',5388)]
+queue.items.eachWithIndex { entry,idx -> entry.id = 500L+idx }
+tick.run()
+assert cancelled == staleDocs && count == 8
+println 'PASS overlapping main builds, stale PR rejection and superseded docs cancellation'
+current.task.ownerExecutable.causes = []
+assert !router.identify(current, cfg)
+println "PASS $total build and test routes, retries, main-only TVM and TIRX docs and negative cases"

@@ -1,6 +1,7 @@
 ---
 - hosts: jenkins_head_node
   roles:
+  - role: ansible/roles/setup_jenkins_fleet
   - ansible/roles/setup_jenkins_head
   - ansible/roles/run_jjb
   become: yes

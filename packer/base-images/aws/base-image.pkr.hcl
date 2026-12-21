@@ -1,7 +1,7 @@
 packer {
   required_plugins {
     amazon = {
-      version = ">= 1.2.0"
+      version = "= 1.8.4"
       source  = "github.com/hashicorp/amazon"
     }
   }
@@ -12,9 +12,8 @@ variable "buildtime" {
 }
 
 source "amazon-ebs" "aws_base_image" {
-  access_key = var.aws_access_key  
-  secret_key =  var.aws_secret_key
   communicator        = "ssh"
+  temporary_security_group_source_public_ip = true
   ami_name          = "${var.image_prefix}-x64-v${var.buildtime}"
   tags = {
     image_family = "${var.image_prefix}-x64"
@@ -34,9 +33,8 @@ source "amazon-ebs" "aws_base_image" {
 }
 
 source "amazon-ebs" "aws_base_image_arm" {
-  access_key = var.aws_access_key  
-  secret_key =  var.aws_secret_key
   communicator        = "ssh"
+  temporary_security_group_source_public_ip = true
   ami_name          = "${var.image_prefix}-arm-v${var.buildtime}"
   tags = {
     image_family = "${var.image_prefix}-arm"

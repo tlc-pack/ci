@@ -1,61 +1,78 @@
 ---
-#################################
-#################################
-## Super Linter GitHub Actions ##
-#################################
-#################################
 name: Lint Code Base
 
-#
-# Documentation:
-# https://docs.github.com/en/actions/learn-github-actions/workflow-syntax-for-github-actions
-#
-
-#############################
-# Start the job on all push #
-#############################
 on:
   push:
   pull_request:
 
-###############
-# Set the Job #
-###############
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    # Name the Job
     name: Lint Code Base
-    # Set the agent to run on
-    runs-on: ubuntu-latest
-
-    ##################
-    # Load all steps #
-    ##################
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      ##########################
-      # Checkout the code base #
-      ##########################
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          # Full git history is needed to get a proper list of changed files within `super-linter`
           fetch-depth: 0
-
-      ################################
-      # Run Linter against code base #
-      ################################
-      - name: Lint Code Base
-        uses: github/super-linter@v4
+          persist-credentials: false
+      - name: Lint changed files
+        uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MULTI_STATUS: false
+          ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false
           DEFAULT_BRANCH: main
+          VALIDATE_ALL_CODEBASE: false
+          # These always scan the full repository. Keep them in a separate job.
+          VALIDATE_CHECKOV: false
+          VALIDATE_TRIVY: false
           VALIDATE_NATURAL_LANGUAGE: false
           VALIDATE_ANSIBLE: false
-          VALIDATE_BASH: false
-          VALIDATE_TERRAFORM_TERRASCAN: false
           VALIDATE_MARKDOWN: false
           VALIDATE_HTML: false
           VALIDATE_JSCPD: false
           VALIDATE_PYTHON_ISORT: false
-          FILTER_REGEX_EXCLUDE: monitoring/.*
+          # Use Black for Python formatting, Ruff for diagnostics and yamllint
+          # for Jenkins YAML. Biome scans unrelated HTML templates even on PRs.
+          VALIDATE_PYTHON_RUFF_FORMAT: false
+          VALIDATE_YAML_PRETTIER: false
+          VALIDATE_MARKDOWN_PRETTIER: false
+          VALIDATE_BIOME_FORMAT: false
+          VALIDATE_BIOME_LINT: false
+          # Terraform renders these fragments as user data. Only check
+          # standalone shell scripts for executable permissions and formatting.
+          FILTER_REGEX_EXCLUDE: '(^|/)(monitoring/.*|terraform/(fleet/(docker-guard\.sh|worker\.sh\.tftpl)|modules/head-node/templates/head_node_startup_script\.sh\.tpl))$'
+
+  security:
+    name: Repository security scans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare Checkov and Trivy findings with the base revision
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # Super-Linter v9.0.0, linux/amd64. Use the same scanners for both trees.
+          IMAGE: ghcr.io/super-linter/super-linter@sha256:496fe2e10c487771d42eede90cacfc767324db5ac9ddc9f3b2f490afa0a1db73
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != refs/heads/main ]]; then
+            BASE=$(git merge-base origin/main HEAD)
+          fi
+          git rev-parse --verify "$BASE^{commit}"
+          base=$(mktemp -d)
+          chmod 755 "$base"  # The scanner drops all capabilities, including DAC override.
+          git archive "$BASE" | tar -x -C "$base"
+          docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+            -v "$base:/base:ro" -v "$GITHUB_WORKSPACE:/candidate:ro" \
+            --workdir /tmp --entrypoint python3 "$IMAGE" \
+            -IB /candidate/.github/scripts/security_scan.py /base /candidate

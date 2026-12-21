@@ -1,0 +1,328 @@
+// TVM EC2 Fleet integration for trusted Jenkins pipelines.
+// Managed by Ansible. The EC2 Fleet connector defaults to exit 73 until preLaunch succeeds.
+import hudson.model.Node
+import hudson.model.Computer
+import hudson.model.TaskListener
+import hudson.model.Queue
+import hudson.model.queue.QueueTaskDispatcher
+import hudson.model.queue.CauseOfBlockage
+import hudson.slaves.ComputerListener
+import hudson.plugins.sshslaves.SSHLauncher
+import hudson.plugins.sshslaves.verifiers.ManuallyProvidedKeyVerificationStrategy
+import hudson.FilePath
+import jenkins.scm.api.SCMRevisionAction
+import jenkins.model.Jenkins
+import jenkins.util.Timer
+import org.jenkinsci.plugins.workflow.actions.ThreadNameAction
+import org.jenkinsci.plugins.workflow.actions.LabelAction
+import com.amazonaws.services.securitytoken.AWSSecurityTokenServiceClientBuilder
+import com.amazonaws.services.securitytoken.model.AssumeRoleRequest
+import com.amazonaws.services.securitytoken.model.Tag
+import com.amazonaws.services.ec2.AmazonEC2ClientBuilder
+import com.amazonaws.services.ec2.model.DescribeInstancesRequest
+import com.amazonaws.services.ec2.model.GetConsoleOutputRequest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.logging.Logger
+import groovy.json.JsonSlurperClassic
+import groovy.json.JsonOutput
+
+class FleetWait3020 extends CauseOfBlockage {
+    String getShortDescription() { 'Waiting for a verified single-use stage assignment' }
+}
+class FleetGate3020 extends QueueTaskDispatcher {
+    Set groups
+    Map leases
+    @Override CauseOfBlockage canTake(Node node,Queue.BuildableItem item) {
+        if(node.class.name!='com.amazon.jenkins.ec2fleet.EC2FleetNode' || !groups.contains(node.cloudName)) return null
+        def lease=leases[node.nodeName]
+        if(lease && lease.ready && System.currentTimeMillis()<lease.refreshAt && FleetRoutes3020.current(lease.route) &&
+           lease.node.is(node) && lease.id==item.id && lease.task.is(item.task) &&
+           node.toComputer()?.channel?.is(lease.channel) && node.usesRemaining==1) return null
+        new FleetWait3020()
+    }
+}
+class FleetBoot3020 extends ComputerListener {
+    Set groups
+    Closure check
+    @Override void preLaunch(Computer computer,TaskListener listener) {
+        def n=computer.node
+        if(!n || n.class.name!='com.amazon.jenkins.ec2fleet.EC2FleetNode' || !groups.contains(n.cloudName)) return
+        try {
+            check(computer,n)
+        } catch(InterruptedException e) {throw e}
+          catch(Exception | AssertionError e) {throw new hudson.AbortException('TVM denied agent launch: '+e.class.simpleName)}
+    }
+}
+class FleetRoutes3020 {
+    static String hash(String text) {
+        java.security.MessageDigest.getInstance('SHA-256').digest(text.getBytes('UTF-8')).encodeHex().toString()
+    }
+    static boolean trusted(def run, String parent, Map cfg) {
+        String repo=parent=='tvm-tirx'?'tvm-tirx':'tvm'
+        if(!cfg.files.containsKey(parent) || run.causes.any{it.class.name.endsWith('.ReplayCause')}) return false
+        def sourceId=run.getAction(SCMRevisionAction.class)?.sourceId
+        def sources=run.parent.parent.sources
+        if(!sourceId || sources.size()!=1) return false
+        def source=sources[0].source
+        if(source.id!=sourceId || source.repoOwner!='apache' || source.repository!=repo ||
+           source.apiUri!='https://api.github.com') return false
+        def exec=run.execution
+        if(!exec?.script || hash(exec.script)!=cfg.files[parent]) return false
+        return exec.loadedScripts.values().any { hash(it)==cfg.helpers[repo] }
+    }
+    static boolean current(Map route) {
+        def run=route.run
+        return run.isBuilding() && (run.result==null || run.result.toString()=='SUCCESS') &&
+            (route.concurrentMain || run.number==run.parent.lastBuild?.number)
+    }
+    static Map identify(def item,Map cfg) {
+        return match(item.task,item.assignedLabel?.name,cfg)
+    }
+    static Map match(def task,String label,Map cfg) {
+        if(task.class.name!='org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$PlaceholderTask') return null
+        def run=task.getOwnerExecutable()
+        if(!run || !run.isBuilding() || (run.result!=null && run.result.toString()!='SUCCESS') ||
+            run.startTimeInMillis < cfg.acceptAfter || run.number<1) return null
+        def parts=run.parent.fullName.tokenize('/')
+        if(parts.size()!=2 || !(parts[1]==~ /PR-[1-9][0-9]{0,9}|main/) || parts[1]=='PR-21219') return null
+        def parent=parts[0],branch=parts[1]
+        def latest=run.parent.lastBuild?.number
+        if(!latest || run.number>latest || (branch!='main' && run.number!=latest)) return null
+        def rev=run.getAction(SCMRevisionAction.class)?.revision
+        if(!rev || rev.head.name!=branch) return null
+        def sha=branch=='main' ? rev.hash : rev.pullHash
+        if(!(sha==~ /[a-f0-9]{40}/)) return null
+        if(branch!='main' && (rev.head.target.name!='main' || rev.head.isMerge() ||
+                !(rev.baseHash==~ /[a-f0-9]{40}/))) return null
+        def flow=task.getNode()
+        if(!flow?.execution?.owner?.executable?.is(run)) return null
+        def blocks=flow.enclosingBlocks
+        def threads=blocks.collect {it.getAction(ThreadNameAction.class)?.threadName}.findAll{it}
+        def stages=blocks.findAll{!it.getAction(ThreadNameAction.class)}.collect{
+            it.getAction(LabelAction.class)?.displayName
+        }.findAll{it}
+        // TVM has a parallel branch in Deploy. TIRX uses a standalone stage.
+        boolean tvmDocs=parent=='tvm-gpu' && stages==['Deploy'] && threads==['Deploy Docs']
+        boolean tirxDocs=parent=='tvm-tirx' && stages==['Deploy Docs'] && !threads
+        if(tvmDocs || tirxDocs) {
+            if(branch!='main' || label!='CPU' ||
+               run.causes.collect{it.getClass().name}!=['jenkins.branch.BranchEventCause'] ||
+               !trusted(run,parent,cfg)) return null
+            if(tirxDocs && (run.number<cfg.docsFirstBuild ||
+               (run.number==cfg.docsFirstBuild && sha!=cfg.docsFirstRevision))) return null
+            // Superseded docs requests must leave the queue without a publishing grant.
+            if(run.number<latest) return [supersededDocs:true]
+            String docsRoot=(tvmDocs?'tvm/main/':'tvm/tvm-tirx/main/')+run.number
+            String bucket=cfg.bucket
+            String prefix=docsRoot+'/docs/'
+            String archive=bucket+'/'+prefix+'docs.tgz'
+            def rules=[
+                [Effect:'Deny',NotAction:tirxDocs?['s3:ListBucket','s3:GetObject']:['s3:GetObject'],Resource:'*'],
+                [Effect:'Deny',Action:'s3:GetObject',NotResource:archive]
+            ]
+            if(tirxDocs) {
+                rules.add([Effect:'Deny',Action:'s3:ListBucket',Resource:'*',Condition:[StringNotEquals:['s3:prefix':prefix]]])
+                rules.add([Effect:'Allow',Action:'s3:ListBucket',Resource:bucket,Condition:[StringEquals:['s3:prefix':prefix]]])
+            }
+            rules.add([Effect:'Allow',Action:'s3:GetObject',Resource:archive])
+            String docsPolicy=JsonOutput.toJson([Version:'2012-10-17',Statement:rules])
+            return [kind:tvmDocs?'tvm.deploy':'tirx.deploy',root:docsRoot,sha:sha,policy:docsPolicy,label:label,run:run]
+        }
+        def matches=cfg.catalog.findAll {key,r ->
+            parent==r.job && stages==[r.stage] && threads==r.threads && label in [r.label,r.label+'-SPOT']
+        }
+        if(matches.size()!=1 || !trusted(run,parent,cfg)) return null
+        String kind=matches.keySet().first()
+        String root=(parent=='tvm-tirx'?'tvm/tvm-tirx/':'tvm/')+branch+'/'+run.number
+        String policy=JsonOutput.toJson(matches[kind].policy).replace('__ROOT__',root)
+        if(policy.length()>2048) return null
+        return [kind:kind,root:root,sha:sha,policy:policy,label:label,run:run,concurrentMain:branch=='main']
+    }
+}
+def cfg=new JsonSlurperClassic().parseText(new String('{{ fleet_settings | to_json | b64encode }}'.decodeBase64(), 'UTF-8'))
+cfg.acceptAfter = {{ fleet_epoch.content | b64decode | trim | int }}L
+assert cfg.acceptAfter > 0L
+def j=Jenkins.get()
+def log=Logger.getLogger('tvm.ci.fleet')
+assert cfg.groups.size()==6 && cfg.catalog.size()==13
+def groups=cfg.groups.keySet() as Set
+def leases=new ConcurrentHashMap()
+def booted=new ConcurrentHashMap()
+def gate=new FleetGate3020(groups:groups,leases:leases)
+assert !QueueTaskDispatcher.all().any{it.class.simpleName=='FleetGate3020'}
+QueueTaskDispatcher.all().add(gate)
+def ec2=AmazonEC2ClientBuilder.standard().withRegion(cfg.region).build()
+def sts=AWSSecurityTokenServiceClientBuilder.standard().withRegion(cfg.region).build()
+def boot=new FleetBoot3020(groups:groups,check:{ c,n ->
+    String iid=n.nodeName
+    def group=cfg.groups[n.cloudName]
+    def ssh=c.delegatedLauncher
+    assert ssh instanceof SSHLauncher && ssh.credentialsId=='jenkins' && ssh.port==22
+    assert n.numExecutors==1 && n.mode==Node.Mode.EXCLUSIVE && n.maxTotalUses==1 && n.usesRemaining==1
+    assert ssh.prefixStartSlaveCmd?.trim()=='exit 73 &&'
+    assert !leases.containsKey(iid) && n.labelString==group.label && iid==~ /i-[a-f0-9]{17}/
+    def instances=ec2.describeInstances(new DescribeInstancesRequest().withInstanceIds(iid)).reservations
+    assert instances.size()==1 && instances[0].ownerId==cfg.account && instances[0].instances.size()==1
+    def inst=instances[0].instances[0]
+    def tags=inst.tags.collectEntries{[(it.key):it.value]}
+    assert tags['aws:autoscaling:groupName']==n.cloudName && tags['aws:ec2launchtemplate:id']==group.template &&
+        tags['aws:ec2launchtemplate:version']==group.version.toString()
+    assert inst.instanceId==iid && inst.imageId==group.ami && !inst.publicIpAddress && inst.state.name=='running'
+    assert inst.vpcId==cfg.vpc && inst.subnetId in cfg.subnets && inst.privateIpAddress==ssh.host
+    assert inst.securityGroups*.groupId==[cfg.sg] && inst.iamInstanceProfile?.arn==cfg.profile
+    def meta=inst.metadataOptions
+    assert meta.httpTokens=='required' && meta.httpPutResponseHopLimit==1 && meta.httpProtocolIpv6=='disabled'
+    def key=null
+    for(int attempt=0;attempt<28;attempt++) {
+        def output=ec2.getConsoleOutput(new GetConsoleOutputRequest().withInstanceId(iid).withLatest(true)).output
+        def text=output ? new String(output.decodeBase64(),'UTF-8') : ''
+        def keys=(text =~ /TVM-FLEET-3020 READY-(AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+\/]{43})/).collect{it[1]}.unique()
+        if(keys.size()==1){key=keys[0];break}
+        if(keys || text.contains('TVM-FLEET-3020 FAIL')) break
+        Thread.sleep(4000)
+    }
+    assert key && key.decodeBase64().length==51
+    ssh.setSshHostKeyVerificationStrategy(new ManuallyProvidedKeyVerificationStrategy('ssh-ed25519 '+key))
+    ssh.setPrefixStartSlaveCmd('test -d /run/tvm-stage && test ! -e /run/tvm-stage/claimed && export PATH=/usr/local/bin:$PATH AWS_SHARED_CREDENTIALS_FILE=/run/tvm-stage/credentials AWS_EC2_METADATA_DISABLED=true && ')
+    booted[iid]=n
+})
+boot.register()
+// A lease belongs to one queue task and one remoting channel. After a node
+// step starts, Jenkins replaces its assigned label with the agent name.
+def authorized={ l,renew ->
+    def c=l.node.toComputer()
+    if(!c?.channel?.is(l.channel) || !c.online || !j.getNode(l.node.nodeName)?.is(l.node) ||
+       !FleetRoutes3020.current(l.route)) return false
+    if(!renew) {
+        def item=j.queue.items.find{it.id==l.id && it.task.is(l.task)}
+        return !j.isQuietingDown() && c.idle && l.node.usesRemaining==1 &&
+            item instanceof Queue.BuildableItem && FleetRoutes3020.identify(item,cfg)==l.route
+    }
+    if(!l.ready || l.node.usesRemaining!=0) return false
+    def executor=c.executors.find{it.currentExecutable?.parent?.is(l.task)}
+    def work=executor?.currentWorkUnit
+    return work?.work?.is(l.task) && work.context.item.id==l.id &&
+        FleetRoutes3020.match(l.task,l.route.label,cfg)==l.route
+}
+def request={ lease ->
+    def req=new AssumeRoleRequest().withRoleArn(cfg.role).withRoleSessionName('tvm-'+lease.id+'-'+lease.node.nodeName)
+        .withDurationSeconds(3600).withPolicy(lease.route.policy)
+        .withTags([new Tag().withKey('TvmRun').withValue(lease.route.root),
+                   new Tag().withKey('TvmStage').withValue(lease.route.kind)])
+    return sts.assumeRole(req).credentials
+}
+def deliver={ lease,creds,renew ->
+    def refreshAt=creds.expiration.time-TimeUnit.MINUTES.toMillis(10)
+    assert refreshAt>System.currentTimeMillis()
+    def dir=new FilePath(lease.channel,'/run/tvm-stage')
+    def target=dir.child('credentials')
+    assert dir.isDirectory() && dir.readLink()==null && dir.child('claimed').readToString()==lease.id.toString()
+    assert target.readLink()==null && target.exists()==renew
+    def next=dir.createTempFile('session-', '.tmp')
+    try {
+        next.chmod(0600)
+        next.write('[default]\naws_access_key_id='+creds.accessKeyId+'\naws_secret_access_key='+creds.secretAccessKey+
+                   '\naws_session_token='+creds.sessionToken+'\n','UTF-8')
+        assert authorized(lease,renew)
+        if(renew) {
+            // FilePath.renameTo cannot replace an existing file. Same-directory
+            // mv publishes the complete file atomically without secrets in argv.
+            def result=dir.createLauncher(TaskListener.NULL).launch()
+                .cmds('/usr/bin/mv','-fT','--',next.remote,target.remote).quiet(true).join()
+            assert result==0
+        } else {
+            next.renameTo(target)
+        }
+        lease.refreshAt=refreshAt
+    } finally {
+        next.delete()
+    }
+}
+// Only for unstarted assignments. Keep the claim and exhaust the one use
+// so EC2 Fleet retires the agent even when the pool is at its minimum.
+def retire={ l ->
+    def n=l.node
+    booted.remove(n.nodeName,n)
+    leases.remove(n.nodeName,l)
+    if(n.usesRemaining==1) n.decrementUsesRemaining()
+    n.toComputer()?.setAcceptingTasks(false)
+}
+def retryAfter=[:]
+def tick={
+    long now=System.currentTimeMillis()
+    leases.each { iid,l ->
+        def c=l.node.toComputer()
+        if(!c || !c.channel?.is(l.channel)) {
+            booted.remove(iid,l.node)
+            leases.remove(iid,l)
+        } else if(l.node.usesRemaining==1 && c.idle &&
+                  (!FleetRoutes3020.current(l.route) || now>=l.refreshAt)) {
+            retire(l)
+        } else if(now>=l.refreshAt) {
+            try {
+                if(authorized(l,true)) {
+                    def creds=request(l)
+                    if(!authorized(l,true)) return
+                    deliver(l,creds,true)
+                    log.info("TVM renewed queue ${l.id} on $iid")
+                }
+            } catch(Exception | AssertionError e) {
+                // Preserve the current file on a transient STS or transport error.
+                l.refreshAt=System.currentTimeMillis()+TimeUnit.SECONDS.toMillis(30)
+                log.warning("TVM renewal failed ${l.id} ${e.class.simpleName}")
+            }
+        }
+    }
+    if(j.isQuietingDown()) return
+    retryAfter.values().removeAll{it<=now}
+    booted.each { iid,n -> if(!j.getNode(iid)?.is(n)) booted.remove(iid,n) }
+    def free=booted.values().findAll{ n->
+        def c=n.toComputer()
+        !leases.containsKey(n.nodeName) && c && c.online && c.idle && c.acceptingTasks && n.usesRemaining==1
+    }
+    j.queue.items.findAll{it instanceof Queue.BuildableItem}.each{ item->
+        if(retryAfter.containsKey(item.id) || leases.values().any{it.id==item.id}) return
+        def lease=null
+        try{
+            // Superseded docs can be cancelled even with no spare CPU workers.
+            if(!free && item.assignedLabel?.name!='CPU') return
+            def route=FleetRoutes3020.identify(item,cfg)
+            if(!route) return
+            if(route.supersededDocs) {
+                if(j.queue.cancel(item)) log.info("TVM cancelled superseded docs queue ${item.id}")
+                return
+            }
+            def n=free.find{it.labelString==route.label}
+            if(!n) return
+            def channel=n.toComputer()?.channel
+            if(!channel) return
+            free.remove(n)
+            lease=new ConcurrentHashMap([route:route,task:item.task,node:n,id:item.id,channel:channel,ready:false])
+            // STS errors leave the worker untouched. Once claimed it must never be reused.
+            def creds=request(lease)
+            if(!authorized(lease,false)) return
+            if(leases.putIfAbsent(n.nodeName,lease)!=null) return
+            def dir=new FilePath(channel,'/run/tvm-stage')
+            assert dir.isDirectory() && dir.readLink()==null && !dir.child('claimed').exists()
+            dir.child('claimed').write(item.id.toString(),'UTF-8')
+            // Host-only docs deployment gets no Docker image or ECR grant.
+            def image=cfg.catalog[route.kind]
+            if(image) dir.child('image').write(image.repository+'@'+image.digest+'\n','UTF-8')
+            deliver(lease,creds,false)
+            assert authorized(lease,false)
+            lease.ready=true
+            j.queue.scheduleMaintenance()
+            log.info("TVM assigned queue ${item.id} to ${n.nodeName} for ${route.kind}")
+        }catch(Exception | AssertionError e){
+            retryAfter[item.id]=System.currentTimeMillis()+TimeUnit.SECONDS.toMillis(30)
+            if(lease && !lease.ready && leases[lease.node.nodeName]?.is(lease)) retire(lease)
+            log.warning("TVM assignment held ${item.id} ${e.class.simpleName}")
+        }
+    }
+}
+Timer.get().scheduleWithFixedDelay({
+    try{tick()}catch(Exception | AssertionError e){log.warning('TVM fleet loop failed '+e.class.simpleName)}
+} as Runnable,5L,5L,TimeUnit.SECONDS)
+log.info('TVM single-use worker scheduling installed')
+return null

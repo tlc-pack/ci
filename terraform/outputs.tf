@@ -7,7 +7,7 @@ output "ansible_inventory" {
 output "fleet_config" {
   value = templatefile("${path.module}/templates/fleet_config.yaml.tpl", {
     fleet_attributes = var.autoscaler_types
-    is_private       = var.is_private
+    stage_groups     = local.stage_groups
   })
 }
 

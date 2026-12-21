@@ -1,4 +1,6 @@
 - hosts: jenkins_head_node
   roles:
+  - role: ansible/roles/setup_jenkins_fleet
+    verify_fleet_only: true
   - ansible/roles/deploy_docker
   become: yes

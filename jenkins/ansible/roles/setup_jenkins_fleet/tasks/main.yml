@@ -1,0 +1,117 @@
+---
+# On prepare, install the fleet configuration and startup hook as a pair.
+# On image deployment verify that the staged files still match Terraform.
+- name: Check that Jenkins storage is mounted read-write
+  ansible.builtin.command: findmnt -rn -M /var/jenkins/persistent_data -t xfs -O rw
+  changed_when: false
+  check_mode: false
+
+- name: Load the guard inputs from the same snapshot as the fleet configuration
+  ansible.builtin.set_fact:
+    fleet_settings: "{{ lookup('file', lookup('env', 'GITHUB_WORKSPACE') + '/jenkins/fleet_guard.json') | from_json }}"
+    fleet_clouds: "{{ (lookup('file', lookup('env', 'GITHUB_WORKSPACE') + '/jenkins/fleet_config.yaml') | from_yaml).jenkins.clouds }}"
+
+- name: Require the six guarded clouds and all stage definitions
+  ansible.builtin.assert:
+    that:
+      - fleet_settings.groups | length == 6
+      - fleet_settings.catalog | length == 13
+      - fleet_settings.groups.keys() | difference(fleet_clouds | map(attribute='ec2Fleet.name') | list) | length == 0
+      - fleet_settings.subnets | length > 0
+      - fleet_settings.role is match('^arn:aws:iam::[0-9]{12}:role/tvm-ci-stage-3020$')
+      - fleet_settings.profile is match('^arn:aws:iam::[0-9]{12}:instance-profile/tvm-ci-cpu-small-prepare-cyops3020$')
+
+- name: Confirm each stage agent starts disconnected until verified
+  ansible.builtin.assert:
+    that:
+      - item.fleet == item.name
+      - item.labelString == fleet_settings.groups[item.name].label
+      - item.privateIpUsed and item.restrictUsage
+      - item.maxTotalUses == 1 and item.numExecutors == 1
+      - item.computerConnector.sSHConnector.prefixStartSlaveCmd | trim == 'exit 73 &&'
+  loop: "{{ fleet_clouds | map(attribute='ec2Fleet') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.name in fleet_settings.groups
+
+- name: Ensure the persistent job and content directories exist
+  ansible.builtin.file:
+    path: "/var/jenkins/persistent_data/{{ item }}"
+    state: directory
+    owner: 1000
+    group: 1000
+  loop: [jobs, userContent, userContent/docs, userContent/relay-docs, userContent/vta-docs]
+  when: not (verify_fleet_only | default(false))
+
+- name: Create the Jenkins startup hook directory
+  ansible.builtin.file:
+    path: /var/jenkins/home/init.groovy.d
+    state: directory
+    owner: root
+    group: '1000'
+    mode: '0750'
+  when: not (verify_fleet_only | default(false))
+
+# Keep a fixed cutoff across redeployments so a running retry remains eligible.
+- name: Find the original fleet activation time on an upgraded controller
+  ansible.builtin.stat:
+    path: /root/tvm-controller-fleet-3020/prepared-ms
+  register: previous_epoch
+  when: not (verify_fleet_only | default(false))
+
+- name: Preserve the original activation time when adopting a controller
+  ansible.builtin.copy:
+    remote_src: true
+    src: /root/tvm-controller-fleet-3020/prepared-ms
+    dest: /var/jenkins/fleet-start-ms
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  when: not (verify_fleet_only | default(false)) and previous_epoch.stat.isreg | default(false)
+
+- name: Record initial activation time on a new controller only
+  ansible.builtin.copy:
+    content: "{{ ansible_date_time.epoch }}000"
+    dest: /var/jenkins/fleet-start-ms
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  when: not (verify_fleet_only | default(false))
+
+- name: Read the durable activation cutoff
+  ansible.builtin.slurp:
+    src: /var/jenkins/fleet-start-ms
+  register: fleet_epoch
+
+- name: Validate the activation cutoff
+  ansible.builtin.assert:
+    that:
+      - (fleet_epoch.content | b64decode | trim) is match('^[1-9][0-9]{12}$')
+
+- name: Stage cloud definitions with the SSH guard before the hook
+  ansible.builtin.copy:
+    src: "{{ lookup('env', 'GITHUB_WORKSPACE') + '/jenkins/fleet_config.yaml' }}"
+    dest: /var/jenkins/casc/fleet_config.yaml
+    owner: 1000
+    group: 1000
+    mode: '0600'
+  check_mode: "{{ ansible_check_mode or (verify_fleet_only | default(false)) }}"
+  register: fleet_casc
+
+- name: Stage the Jenkins worker registration and session hook
+  ansible.builtin.template:
+    src: tvm-stage-3020.groovy.j2
+    dest: /var/jenkins/home/init.groovy.d/tvm-stage-3020.groovy
+    owner: root
+    group: '1000'
+    mode: '0640'
+  check_mode: "{{ ansible_check_mode or (verify_fleet_only | default(false)) }}"
+  register: fleet_hook
+
+- name: Require current configuration before deploying a controller image
+  ansible.builtin.assert:
+    that: not fleet_hook.changed and not fleet_casc.changed
+    fail_msg: "Run prepare_jenkins with the current Terraform outputs before deploy_jenkins."
+  when: verify_fleet_only | default(false)

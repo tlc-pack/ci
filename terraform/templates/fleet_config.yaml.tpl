@@ -12,6 +12,9 @@ jenkins:
           launchTimeoutSeconds: 60
           maxNumRetries: 10
           port: 22
+%{ if contains(keys(stage_groups), name) ~}
+          prefixStartSlaveCmd: "exit 73 && "
+%{ endif ~}
           retryWaitTime: 15
           sshHostKeyVerificationStrategy: "nonVerifyingKeyVerificationStrategy"
       disableTaskResubmit: ${length(regexall("(?i)spot", name)) > 0 ? "true" : "false"}
@@ -21,7 +24,7 @@ jenkins:
       initOnlineTimeoutSec: 180
       labelString: "${attributes.labels}"
       maxSize: ${attributes.max_size}
-      maxTotalUses: 10
+      maxTotalUses: ${contains(keys(stage_groups), name) ? 1 : 10}
       minSize: ${attributes.min_size}
       name: "${name}"
       noDelayProvision: true
@@ -29,7 +32,7 @@ jenkins:
       oldId: "803939ae-c6f8-4c7a-8386-0d1a9af631ad"
       privateIpUsed: true
       region: "us-west-2"
-      restrictUsage: false
+      restrictUsage: ${contains(keys(stage_groups), name)}
       scaleExecutorsByWeight: false
   
   %{~ endfor ~}
