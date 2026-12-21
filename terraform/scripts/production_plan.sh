@@ -34,7 +34,8 @@ if [[ $scope == true ]]; then
 
 	# Only the disposable copy gets overrides. Keep Terraform's full dependency
 	# graph so fleet_guard is saved with the six new template versions.
-	cp -R . "$work/terraform"
+	# Preserve file modes under umask 077. They affect the tvm_bot ZIP hash.
+	cp -Rp . "$work/terraform"
 	cd "$work/terraform"
 	cat >worker_override.tf <<'EOF'
 resource "aws_iam_role" "autoscalers" {

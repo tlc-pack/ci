@@ -34,7 +34,10 @@ case "$1" in
     workspace) echo "${WORKSPACE:-tvm-ci-prod}" ;;
     state) echo module.head_node.aws_instance.jenkins_head_node
            if [[ -f imported ]]; then cat imported; fi ;;
-    plan) echo private-plan ;;
+    plan) echo private-plan
+          if [[ -f worker_override.tf && -f tvm_bot/lambda_function.py ]]; then
+              stat -c %a tvm_bot/lambda_function.py > "$RESULT.mode"
+          fi ;;
     show) cat fixture.json ;;
     import) echo "${@: -2:1}" >> imported ;;
     apply) touch "$RESULT" ;;
@@ -139,6 +142,16 @@ esac
         group["after"]["mixed_instances_policy"] = policy(launch_template_id="lt-cpu")
         group["after_unknown"] = {"mixed_instances_policy": policy(version=True)}
         return worker, group
+
+    def test_worker_archive_mode(self):
+        """The archive provider includes source permissions in the Lambda ZIP."""
+        self.worker_pair()
+        source = self.root / "tvm_bot/lambda_function.py"
+        source.parent.mkdir()
+        source.touch()
+        source.chmod(0o644)
+        self.execute("production_plan", "plan")
+        self.assertEqual((self.root / "applied.mode").read_text().strip(), "644")
 
     def test_worker_approval(self):
         """A full plan and an AMI refresh cannot share an approval."""
