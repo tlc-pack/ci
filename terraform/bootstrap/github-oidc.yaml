@@ -7,7 +7,14 @@ Parameters:
     Type: String
     Default: 'no'
     AllowedValues: ['no', 'yes']
+  EnableWorkerReload:
+    Description: Keep enabled for live pins across controller restarts
+    Type: String
+    Default: 'no'
+    AllowedValues: ['no', 'yes']
 Conditions:
+  WorkerReloadEnabled:
+    Fn::Equals: [{Ref: EnableWorkerReload}, 'yes']
   DeployEnabled:
     Fn::Equals: [{Ref: EnableDeployment}, 'yes']
 
@@ -118,6 +125,24 @@ Resources:
               StringEquals:
                 s3:prefix: 'env:/'
 
+  WorkerReload:
+    Type: AWS::IAM::Policy
+    Condition: WorkerReloadEnabled
+    Properties:
+      PolicyName: TVMWorkerReload
+      Roles: [jenkins_fleet_role]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource:
+              - arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/probe.json
+              - arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/pins.json
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource: arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/ack.json
+
   DeploymentAccess:
     Type: AWS::IAM::ManagedPolicy
     Condition: DeployEnabled
@@ -128,6 +153,14 @@ Resources:
           - Effect: Allow
             Action: s3:PutObject
             Resource: arn:aws:s3:::tvm-ci-terraform-state-new/env:/tvm-ci-prod/tfstate
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource:
+              - arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/probe.json
+              - arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/pins.json
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource: arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/ack.json
           - Effect: Allow
             Action: sts:AssumeRole
             Resource: arn:aws:iam::477529581014:role/Administrator

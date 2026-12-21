@@ -100,19 +100,49 @@ review=$(
 		jq -cS '[.resource_changes[] | select(.mode=="managed" and .change.actions!=["no-op"])] |
             sort_by(.address)' "$work/changes.json"
 		jq -cS '.output_changes' "$work/changes.json"
+		if [[ $scope == true ]]; then
+			# A no-op can republish after a failed acknowledgement. Include
+			# unchanged worker identities in that approval, excluding capacity.
+			jq -cS '[.resource_changes[] |
+                select(.address | startswith("module.Jenkins-Autoscalers[")) |
+                select(.address | endswith(".aws_launch_template.autoscaler")) |
+                {address, original:(.change.before | {id, image_id, latest_version})}
+            ] | sort_by(.address)' "$work/changes.json"
+		fi
 	} | sha256sum
 )
 echo "Plan review ID ${review%% *}"
+if [[ $mode == plan && $scope == true && -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+	{
+		echo '### Worker AMI rollout'
+		printf 'Review ID **%s**\n\n' "${review%% *}"
+		echo 'After review, run **apply** on this revision with **Update only worker AMIs and ASG template versions** selected.'
+		echo 'Jenkins loads the new worker settings automatically. Keep the controller running.'
+		printf '\n[One-time setup and recovery](https://github.com/tlc-pack/ci/blob/%s/terraform/README.md#enable-live-worker-updates-once)\n' "$revision"
+	} >>"$GITHUB_STEP_SUMMARY"
+fi
 if [[ $mode == apply ]]; then
 	[[ ${REVIEW_ID:-} == "${review%% *}" ]] ||
 		{
 			echo "Plan changed or review ID missing. Review a new plan." >&2
 			exit 1
 		}
+	if [[ $scope == true ]]; then
+		python3 -IB scripts/worker_pins.py check "$work/changes.json" || {
+			echo "Check the Jenkins worker reload hook and S3 access. Terraform was not applied." >&2
+			exit 1
+		}
+	fi
 	terraform apply -input=false -lock-timeout=60s "$plan" >"$work/log" 2>&1 ||
 		{
 			echo "Apply failed. Review state and plan again before retrying." >&2
 			exit 1
 		}
 	echo "Applied the production plan."
+	if [[ $scope == true ]]; then
+		python3 -IB scripts/worker_pins.py load "$work/changes.json" || {
+			echo "AWS applied. Jenkins reload unconfirmed. Review a fresh worker-only plan for recovery." >&2
+			exit 1
+		}
+	fi
 fi
