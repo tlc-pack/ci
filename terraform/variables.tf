@@ -19,6 +19,12 @@ variable "vpc_id" {
   type = string
 }
 
+variable "plan_with_caller" {
+  type        = bool
+  default     = false
+  description = "Read resources directly with the GitHub plan role."
+}
+
 variable "account_role_arn" {
   type        = string
   description = "The role ARN which terraform will assume to deploy resources"

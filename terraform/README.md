@@ -35,14 +35,52 @@ on all six stage pools. Before production rollout, test checkout, image pulls,
 artifact transfer and docs generation on a private worker with this rule.
 Review any additional destinations or ports before allowing them.
 
+## GitHub Actions authentication
+
+Bootstrap [the OIDC provider and roles](bootstrap/github-oidc.yaml) once
+through CloudFormation, outside the Terraform state they protect. Use a
+reviewed checkout and an authorized operator session in account
+`477529581014`, region `us-west-2`. Keep the old IAM access keys disabled.
+
+1. Check IAM → Identity providers for `token.actions.githubusercontent.com`.
+   The template creates the account-wide provider. If one already exists,
+   reuse it by adapting the template before deployment. Never replace a
+   shared provider. Update the original stack on subsequent changes.
+2. In **CloudFormation → Create stack**, upload the template, name the stack
+   `tvm-ci-github-oidc` and leave **EnableDeployment** set to **no**. Review
+   the named IAM resources before creating the stack. Wait for
+   `CREATE_COMPLETE` before running the updated workflows.
+3. In **tlc-pack/ci → Settings → Environments**, limit `tvm-ci-plan` and
+   `tvm-ci-production` to the selected branch `main` with no tag rules.
+   Require an independent reviewer for `tvm-ci-production`, prevent
+   self-review and disable administrator bypass. Keep plans automatic.
+   Protect changes to main, especially workflows and Terraform code.
+4. After merging, verify **terraform apply → plan** on main. A successful
+   backend initialization confirms state access. Review any remaining
+   provider or state adoption errors separately. Keep full plans and
+   Terraform state private. State can contain secrets.
+5. **Only when authorized to enable writes**, confirm the environment
+   protections above and update the same stack with **EnableDeployment**
+   set to **yes**. Review the change set. This creates the deployment role
+   and its policy. It can write production state and assume the existing
+   `Administrator` role. Approve only reviewed manual import or apply runs.
+   To disable future deployment sessions, set the parameter back to **no**.
+
+The roles check the repository and owner IDs, branch, workflow name,
+audience and exact OIDC subject. Both GitHub subject formats are covered.
+Custom subjects need separate review. The plan role can list workspace
+keys, read the production state object and inspect infrastructure. The
+Jenkins preparation role can only read that object. The Docker build has
+no OIDC permission. Packer and the separate Jenkins deployment workflow
+keep their existing credentials.
+
 ## One-time adoption of existing resources
 
 Pull requests run Terraform validation and mock tests without production credentials.
 The [terraform apply workflow](../.github/workflows/terraform_apply.yml) runs a
 **plan only** on pushes to main under `terraform/`. Only a manual run on the
-current upstream main can import or apply. Until this workflow lands, the old
-workflow still handles main pushes. Merge the workflow change together with the
-fleet configuration, or update the workflow first.
+current upstream main can import or apply. Both require the protected
+deployment environment and the review ID from the corresponding preview.
 
 For the recovered account, pause concurrent Terraform changes and verify a
 restorable state version for the `tvm-ci-prod` workspace. Confirm the original
