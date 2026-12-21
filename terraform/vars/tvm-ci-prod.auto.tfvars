@@ -131,7 +131,7 @@ ebs_vol_size      = 500
 ebs_jobs_vol_size = 1500
 
 fleet_amis = {
-  cpu = "ami-00f84663e6087a8c7"
-  gpu = "ami-0558242177fcdc739"
-  arm = "ami-0330c9d62d0011782"
+  cpu = "ami-0ec9b6d750e3e3444"
+  gpu = "ami-0255b8f9b54a0a4c8"
+  arm = "ami-059386d713fbd74ea"
 }

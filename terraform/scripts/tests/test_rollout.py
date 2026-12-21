@@ -40,6 +40,7 @@ esac
 """)
         terraform.chmod(0o700)
         self.changes = []
+        self.output = ""
         self.add(
             "module.head_node.aws_instance.jenkins_head_node",
             self.env["TVM_CONTROLLER_ID"],
@@ -73,7 +74,28 @@ esac
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         self.assertNotIn("private-plan", result.stdout + result.stderr)
         self.assertFalse(list(self.root.glob("fleet-import-*.tf")))
+        self.output = result.stdout
         return result.stdout.split()[-1] if success else None
+
+    def test_plan_fields(self):
+        """Only true leaves of after_unknown indicate unresolved values."""
+        change = self.add("aws_launch_template.worker", "lt-test")
+        change["actions"] = ["update"]
+        change["before"].update(tags={}, network_interfaces=[], ebs=[{"size": 150}])
+        change["after"] = dict(change["before"], image_id="private-plan")
+        change["after_unknown"] = {
+            "tags": {},
+            "network_interfaces": [],
+            "ebs": [{"size": False}],
+            "latest_version": True,
+            "placement": [{"group_name": True}],
+        }
+        self.execute("production_plan", "plan")
+        self.assertEqual(
+            self.output.splitlines()[0],
+            "aws_launch_template.worker\tupdate\t"
+            "image_id,latest_version (unknown),placement (unknown)",
+        )
 
     def test_wrong_workspace(self):
         """Refuse to operate outside the production workspace."""
