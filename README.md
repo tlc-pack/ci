@@ -86,58 +86,25 @@ graph TD
 * [`packer`](./packer) - Packer configurations for AWS AMIs
 
 
-## Deploying Jenkins
+## Updating CI
 
-Restarting Jenkins is an occasional but necessary service interruption. To minimize developer impact when updating TVM's Jenkins, follow these steps:
+| Change | Procedure | Controller impact |
+| --- | --- | --- |
+| Worker AMIs or cached layers | [Build images](packer/README.md), merge the AMI IDs, then [plan and apply with `worker-amis`](terraform/README.md#refresh-worker-amis-with-the-installed-controller) | Live update |
+| Fleet hook or trusted stage configuration | [Apply fleet configuration](terraform/README.md#full-fleet-configuration-changes) | Restart if the configuration changes |
+| Jenkins core, plugins or controller image | [Deploy the controller](terraform/README.md#deploy-a-controller-image) | Scheduled maintenance |
 
-0. Notify users:
-    1.  message the TVM Discord with a couple hours notice
-    ```
-    PSA that we'll be restarting Jenkins soon to <insert reason> -- we will need to retrigger in-flight builds as part of this process, so expect CI slowdowns for the next few hours.
-    ```
-   2. In Jenkins under Manage Jenkins > Configure System > System Message set it to something like
-
-   ```
-   <p style="text-align: center; padding: 10px; background-color: #dc5f5f; font-weight: bold; color: white; border-radius: 8px;">Jenkins will restart on 3/22/22 at 10 AM PDT (<a style="color: #c4e9ff" href="https://discuss.tvm.apache.org/t/ci-jenkins-restart-tuesday-3-21-22/12366/2">details</a>)</p>
-   ````
-1. Save a list of in-flight jobs (i.e. by saving the webpage at ci.tlcpack.ai to disk)
-2. Follow the [fleet rollout](terraform/README.md#deploy-or-update) to apply Terraform, prepare Jenkins and deploy the same revision.
-3. Wait for Jenkins to come up (5-ish minutes)
-4. Cancel any jobs that Jenkins re-queued (due to [this issue](https://issues.jenkins.io/browse/JENKINS-51936) Jenkins may re-schedule old jobs). Restart any jobs that sent webhooks while Jenkins was down. These JavaScript snippets can help:
-    ```javascript
-    // cancel all jobs from the main Jenkins page at ci.tlcpack.ai
-    const cancel = (x) => {
-        let href = x.parentNode.href;
-        console.log(href)
-        new Ajax.Request(href);
-    }
-    document.querySelectorAll("img[alt=\"cancel this build\"]").forEach(cancel)
-    document.querySelectorAll("img[alt=\"terminate this build\"]").forEach(cancel)
-    ```
-
-    ```javascript
-    // list unique in-flight and queued job URLs from the saved webpage HTML
-    let builds = Array.from(document.getElementById("executors").querySelectorAll("table[tooltip]")).map(x => x.previousSibling.href)
-    let builds = [];
-    document.getElementById("buildQueue").querySelectorAll("a[tooltip]").forEach(a => {
-        builds.push(a.href)
-    })
-    builds = [...new Set(builds)];
-    for (const b of builds) {
-        console.log(b);
-    }
-    ```
-5. Check the in-flight PRs from the saved list of jobs and restart the builds for those that didn't automatically restart. Some PRs may have also been submitted while Jenkins was down in which case there will be no Jenkins status reported to the PR. These PRs will need to be re-pushed by the author.
-6. Monitor CI for the next day to ensure that autoscaled nodes are being allocated / deallocated as necessary
+Announce controller maintenance in advance. Record in-flight builds and queue
+holds, let builds finish, and check for missed triggers or duplicate jobs after
+startup. Reconcile affected jobs individually before retrying them.
 
 ## Working on Jenkins
 
-Jenkins is configured to not trust Jenkinsfiles from forks by default, so changes to Jenkinsfiles need to be done from branches in the same repository, not from forks. Certain forks are trusted by a plugin in Jenkins but it is reset every time the Jenkins Job Builder re-runs (i.e. every deploy), so it will probably need to be set again for each job. This can be done via this [helper script](/jenkins/scripts/set_trust_on_jobs.py):
-
-```bash
-python3 -m pip install jenkinsapi==0.3.13
-python3 jenkins/scripts/set_trust_on_jobs.py
-```
+The [production jobs](jenkins/jenkins-jobs/prod) use trusted base-branch
+pipeline files for fork PRs. Keep fork trust set to `nobody`. For a trusted
+pipeline or helper change, review the [stage catalog](terraform/fleet/catalog.json)
+alongside the source and [verify the fleet](terraform/README.md#verify-changes)
+before deployment.
 
 ## Monitoring
 

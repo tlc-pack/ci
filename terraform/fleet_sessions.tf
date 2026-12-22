@@ -84,8 +84,10 @@ output "fleet_guard" {
       "fleet/catalog.json", "fleet/docker-guard.sh", "fleet/worker.sh.tftpl",
       "vars/tvm-ci-prod.auto.tfvars"
     ] : file => filesha256("${path.module}/${file}") }
+    # The ASG selects a numbered version at runtime, including during rollback.
+    bootSha256 = sha256(local.stage_boot)
     groups = { for name, label in local.stage_groups :
-      name => merge(module.Jenkins-Autoscalers[name].worker, { label = label })
+      name => { template = module.Jenkins-Autoscalers[name].launch_template_id, label = label }
     }
     catalog           = local.sessions
     vpc               = var.vpc_id

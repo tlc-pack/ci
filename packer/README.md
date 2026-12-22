@@ -15,7 +15,7 @@ be reused across registries. A changed digest can require new layers.
 ## Build with GitHub Actions
 
 Use the [packer workflow](../.github/workflows/packer_build.yml) in `tlc-pack/ci`.
-It runs on Sundays at 00:00 UTC and on pushes to main that change `packer/**`
+It runs on Sundays at 00:00 UTC and on pushes to main that change Packer files (excluding this README)
 or `terraform/fleet/catalog.json`. Check for an active or completed run for
 your revision before starting one manually.
 
@@ -42,10 +42,9 @@ worker family is missing or incomplete, run a fresh build with
    `git apply /path/to/fleet-amis-ID.patch` with the actual filename.
    Review the three AMI IDs in `terraform/vars/tvm-ci-prod.auto.tfvars`
    in a separate PR. Building images leaves running groups unchanged.
-4. Follow the [fleet rollout](../terraform/README.md) for Terraform, Jenkins preparation
-   and deployment at the same revision. The first production apply requires
-   adoption of the recovered resources. A push under Terraform runs a plan.
-   Import and apply are separate manual operations.
+4. Follow the [live worker rollout](../terraform/README.md#refresh-worker-amis-with-the-installed-controller).
+   Run **terraform apply** with scope **worker-amis** for both plan and apply.
+   Leave the Jenkins controller running. Running builds finish on their original images.
 
 For local template and cache tests run `packer/scripts/validate.sh` from
 the repository root with Packer 1.16.3, Bash and Python 3.9+. This installs

@@ -6,6 +6,16 @@
   changed_when: false
   check_mode: false
 
+- name: Check for the former standalone reload script
+  ansible.builtin.stat:
+    path: /var/jenkins/home/init.groovy.d/tvm_worker_pins.groovy
+  register: standalone_reload
+
+- name: Require a single owner for worker settings
+  ansible.builtin.assert:
+    that: not standalone_reload.stat.exists
+    fail_msg: "Archive the standalone tvm_worker_pins.groovy outside init.groovy.d before installing AWS worker verification."
+
 - name: Load the guard inputs from the same snapshot as the fleet configuration
   ansible.builtin.set_fact:
     fleet_settings: "{{ lookup('file', lookup('env', 'GITHUB_WORKSPACE') + '/jenkins/fleet_guard.json') | from_json }}"
@@ -15,6 +25,7 @@
   ansible.builtin.assert:
     that:
       - fleet_settings.groups | length == 6
+      - fleet_settings.bootSha256 is match('^[0-9a-f]{64}$')
       - fleet_settings.catalog | length == 13
       - fleet_settings.groups.keys() | difference(fleet_clouds | map(attribute='ec2Fleet.name') | list) | length == 0
       - fleet_settings.subnets | length > 0
@@ -25,6 +36,8 @@
   ansible.builtin.assert:
     that:
       - item.fleet == item.name
+      - fleet_settings.groups[item.name].keys() | sort == ['label', 'template']
+      - fleet_settings.groups[item.name].template is match('^lt-[0-9a-f]{17}$')
       - item.labelString == fleet_settings.groups[item.name].label
       - item.privateIpUsed and item.restrictUsage
       - item.maxTotalUses == 1 and item.numExecutors == 1
@@ -82,7 +95,7 @@
 
 - name: Read the durable activation cutoff
   ansible.builtin.slurp:
-    src: /var/jenkins/fleet-start-ms
+    src: "{{ fleet_cutoff_path | default('/var/jenkins/fleet-start-ms') }}"
   register: fleet_epoch
 
 - name: Validate the activation cutoff

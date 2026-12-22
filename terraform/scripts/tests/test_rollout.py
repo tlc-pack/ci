@@ -1,7 +1,6 @@
 """Check state adoption and production plan gates without a backend or AWS."""
 
 import json
-import runpy
 import shutil
 import subprocess
 import tempfile
@@ -22,7 +21,7 @@ class Rollout(unittest.TestCase):
             "adopt_fleet.sh",
             "production_plan.sh",
             "worker_amis.jq",
-            "worker_pins.py",
+            "verify_worker_versions.py",
         ]:
             shutil.copy(Path(__file__).resolve().parents[1] / name, scripts)
         (self.root / "modules/autoscaler").mkdir(parents=True)
@@ -47,7 +46,6 @@ case "$1" in
     show) cat fixture.json ;;
     import) echo "${@: -2:1}" >> imported ;;
     apply) [[ ! -f "$RESULT.fail" ]] && touch "$RESULT" ;;
-    output) [[ "$2 $3" == "-json fleet_guard" ]] && cat guard.json ;;
     *) exit 2 ;;
 esac
 """)
@@ -124,7 +122,7 @@ esac
 
     def worker_pair(self):
         """Represent the two linked updates Terraform plans for a new AMI."""
-        self.env["WORKER_AMIS_ONLY"] = "true"
+        self.env["PLAN_SCOPE"] = "worker-amis"
         ami = "ami-" + "1" * 17
         self.variables["fleet_amis"] = {"value": {"cpu": ami}}
         prefix = 'module.Jenkins-Autoscalers["Prod-Autoscaler-Jenkins-'
@@ -162,8 +160,8 @@ esac
         self.execute("production_plan", "plan")
         self.assertEqual((self.root / "applied.mode").read_text().strip(), "644")
 
-    def mock_reload(self):
-        """Simulate six Terraform pairs and an S3 mailbox outside the work copy."""
+    def mock_workers(self):
+        """Simulate the Terraform pairs and allow only version reads outside Terraform."""
         self.worker_pair()
         target = "ami-" + "1" * 17
         self.variables["fleet_amis"]["value"].update(gpu=target, arm=target)
@@ -184,102 +182,53 @@ esac
                         )
                     )
             groups["Prod-Autoscaler-Jenkins-" + label] = {
-                "ami": target,
-                "version": 13,
                 "label": label.upper(),
                 "template": "lt-0123456789abcdef0",
             }
-        guard = {
-            "account": "477529581014",
-            "region": "us-west-2",
-            "groups": groups,
-            "catalog": "private-plan",
-        }
-        (self.root / "guard.json").write_text(json.dumps(guard))
         aws = self.root / "aws"
         aws.write_text("""#!/bin/bash
 set -eu
-if [[ "$1" == ec2 ]]; then
-    [[ "$2" == describe-launch-template-versions && "$4" == us-west-2 ]]
-    [[ "$6" == lt-0123456789abcdef0 && "$7 $8 $9" == "--versions 12 13" ]]
-    cat versions.json
-    exit 0
-fi
-[[ "$1" == s3api && "$4" == us-west-2 && "$6" == tvm-ci-terraform-state-new ]]
-[[ "$8" == 477529581014 && "${10}" == jenkins/tvm-ci-prod/worker-ami/* ]]
-box="$RESULT.${10##*/}"
-if [[ "$2" == put-object ]]; then
-    if [[ "${13:-}" == --if-none-match ]]; then
-        [[ "${14}" == '*' && "$box" == "$RESULT.pins.json" ]]
-        if [[ -e "$box" ]]; then
-            echo '(PreconditionFailed)' >&2
-            exit 254
-        fi
-    fi
-    cp "${12}" "$box"
-    if [[ "$box" == "$RESULT.probe.json" ]]; then
-        if [[ ! -e "$RESULT" ]]; then
-            jq --slurpfile guard guard.json '.groups = ($guard[0].groups |
-                map_values(.version=12 | .ami="ami-33333333333333333"))' "$box" > "$RESULT.ack.json"
-            if [[ -e "$RESULT.drift" ]]; then
-                jq '.groups={}' "$RESULT.ack.json" > tmp && mv tmp "$RESULT.ack.json"
-            fi
-        else
-            cp "$RESULT.pins.json" "$RESULT.ack.json"
-        fi
-    fi
-else
-    cp "$box" "${11}"
-fi
+[[ "$1 $2" == "ec2 describe-launch-template-versions" && "$4" == us-west-2 ]]
+[[ "$6" == lt-0123456789abcdef0 && "$7" == --versions ]]
+[[ "$8 $9" == "12 13" || "$8 $9" == "10 12" ]]
+cat versions.json
 """)
         aws.chmod(0o700)
+        return {"groups": groups, "bootSha256": "a" * 64}
 
-    def test_reload_errors(self):
-        """No writes on plan, no apply with drift, no publish on failed apply."""
-        self.mock_reload()
+    def test_apply_errors(self):
+        """Apply requires a current review and propagates Terraform errors."""
+        self.mock_workers()
         review = self.execute("production_plan", "plan")
         self.execute("production_plan", "apply", False, "0" * 64)
-        self.assertFalse((self.root / "applied.probe.json").exists())
-        drift = self.root / "applied.drift"
-        drift.touch()
-        self.execute("production_plan", "apply", False, review)
         self.assertFalse((self.root / "applied").exists())
-        drift.unlink()
-        pins = self.root / "applied.pins.json"
-        self.assertEqual(
-            json.loads(pins.read_text()),
-            {"phase": "initial"},
-        )
-        previous = json.dumps({"phase": "load", "id": "a" * 32})
-        pins.write_text(previous)
         (self.root / "applied.fail").touch()
         self.execute("production_plan", "apply", False, review)
-        self.assertEqual(pins.read_text(), previous)
-        (self.root / "applied.fail").unlink()
-        guard = self.root / "guard.json"
-        guard.write_text(guard.read_text().replace('"version": 13', '"version": 12'))
-        self.execute("production_plan", "apply", False, review)
-        self.assertTrue((self.root / "applied").exists())
-        self.assertEqual(pins.read_text(), previous)
+        self.assertNotIn("Applied the production plan.", self.output)
 
     def test_worker_approval(self):
         """A full plan and an AMI refresh cannot share an approval."""
-        self.mock_reload()
-        self.outputs["fleet_guard"] = {"actions": ["update"]}
+        self.mock_workers()
+        path = "vars/tvm-ci-prod.auto.tfvars"
+        self.outputs["fleet_guard"] = {
+            "actions": ["update"],
+            "before": {"sourceSha256": {path: "a" * 64}},
+            "after": {"sourceSha256": {path: "b" * 64}},
+            "after_unknown": False,
+        }
+        with patch.dict(self.outputs["fleet_guard"]["after"], bootSha256="unreviewed"):
+            self.execute("production_plan", "plan", False)
         review = self.execute("production_plan", "plan")
-        self.env["WORKER_AMIS_ONLY"] = "false"
+        self.env["PLAN_SCOPE"] = "full"
         self.execute("production_plan", "apply", False, review)
         self.assertFalse((self.root / "applied").exists())
-        self.env["WORKER_AMIS_ONLY"] = "true"
+        self.env["PLAN_SCOPE"] = "worker-amis"
         self.execute("production_plan", "apply", review=review)
         self.assertTrue((self.root / "applied").exists())
         self.assertFalse(list(self.root.rglob("*_override.tf")))
-        published = json.loads((self.root / "applied.pins.json").read_text())
-        self.assertEqual(set(published), {"groups", "id", "phase"})
-        self.assertEqual(len(published["groups"]), 6)
-        self.assertIn("load acknowledged", self.output)
+        self.assertIn("Applied the production plan.", self.output)
 
-    def finish_pair(self, index, *, template_only=False):
+    def _finish_pair(self, index, *, template_only=False):
         """Simulate an interrupted Terraform apply, starting at one LT."""
         template, group = [item["change"] for item in self.changes[index : index + 2]]
         template["after"]["latest_version"] = 13
@@ -292,25 +241,52 @@ fi
         if not template_only:
             group.update(actions=["no-op"], before=group["after"].copy())
 
+    def test_baseline(self):
+        """Save the hook inputs without changing managed resources."""
+        guard = self.mock_workers()
+        self.env["PLAN_SCOPE"] = "fleet-baseline"
+        guard["catalog"] = {str(i): {} for i in range(13)}
+        self.outputs["fleet_guard"] = {"actions": ["create"], "after": guard}
+        self.outputs["fleet_config"] = {"actions": ["no-op"], "after": "private-plan"}
+        self.execute("production_plan", "plan", False)
+        for index in range(2, len(self.changes), 2):
+            self._finish_pair(index)
+        with patch.dict(self.outputs, unrelated={"actions": ["update"]}):
+            self.execute("production_plan", "plan", False)
+        with patch.dict(guard, bootSha256="invalid"):
+            self.execute("production_plan", "plan", False)
+        with patch.dict(guard, groups={}):
+            self.execute("production_plan", "plan", False)
+        with patch.dict(self.changes[0]["change"], importing={"id": "existing"}):
+            self.execute("production_plan", "plan", False)
+        review = self.execute("production_plan", "plan")
+        for scope in ["full", "worker-amis", "", "unknown"]:
+            with patch.dict(self.env, PLAN_SCOPE=scope):
+                self.execute("production_plan", "apply", False, review)
+        self.assertFalse((self.root / "applied").exists())
+        self.execute("production_plan", "apply", review=review)
+        self.assertTrue((self.root / "applied").exists())
+
     def test_partial_apply(self):
-        """Only already completed pairs may be ahead of the controller."""
-        self.mock_reload()
-        self.finish_pair(2)
+        """Resume partial updates only with the current review ID."""
+        self.mock_workers()
+        self._finish_pair(2)
         review = self.execute("production_plan", "plan")
         with patch.dict(
             self.changes[4]["change"]["before"], image_id="ami-" + "4" * 17
         ):
             other = self.execute("production_plan", "plan")
-            self.execute("production_plan", "apply", False, other)
+            self.assertNotEqual(review, other)
+            self.execute("production_plan", "apply", False, review)
         self.assertFalse((self.root / "applied").exists())
         self.execute("production_plan", "apply", review=review)
-        self.assertIn("load acknowledged", self.output)
+        self.assertIn("Applied the production plan.", self.output)
 
     def test_split_pair(self):
         """Only accept the adjacent version when EC2 confirms an AMI-only diff."""
-        self.mock_reload()
-        self.finish_pair(2, template_only=True)
-        self.finish_pair(4)
+        self.mock_workers()
+        self._finish_pair(2, template_only=True)
+        self._finish_pair(4)
         rows = [
             {
                 "LaunchTemplateId": "lt-0123456789abcdef0",
@@ -333,7 +309,7 @@ fi
             versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
             self.execute("production_plan", "apply", False, review)
             self.assertNotIn("Plan review ID " + review, self.output)
-        self.assertFalse((self.root / "applied.probe.json").exists())
+        self.assertFalse((self.root / "applied").exists())
         versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
         group = self.changes[3]["change"]
         spec = group["after"]["mixed_instances_policy"][0]["launch_template"][0]
@@ -349,33 +325,56 @@ fi
             with self.subTest(field=field), patch.dict(obj, {field: value}):
                 self.execute("production_plan", "plan", False)
         self.execute("production_plan", "apply", review=review)
-        self.assertIn("load acknowledged", self.output)
+        self.assertIn("Applied the production plan.", self.output)
 
-    def test_recover_reload(self):
-        """A reviewed no-op can finish an interrupted pin publication."""
-        self.mock_reload()
+    def test_rollout_after_rollback(self):
+        """An AMI-only plan must compare the actual ASG pin to the latest version."""
+        self.mock_workers()
+        group = self.changes[3]["change"]["before"]
+        launch = group["mixed_instances_policy"][0]["launch_template"][0]
+        spec = launch["launch_template_specification"][0]
+        spec["version"] = "10"
+        self.execute("production_plan", "plan", False)
+        rows = [
+            {
+                "LaunchTemplateId": spec["launch_template_id"],
+                "VersionNumber": number,
+                "LaunchTemplateData": {"ImageId": "ami-" + digit * 17},
+            }
+            for number, digit in [(12, "3"), (10, "5")]
+        ]
+        versions = self.root / "versions.json"
+        versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
+        review = self.execute("production_plan", "plan")
+        with patch.dict(rows[1]["LaunchTemplateData"], UserData="private-plan"):
+            versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
+            self.execute("production_plan", "plan", False)
+            self.execute("production_plan", "apply", False, review)
+        self.assertFalse((self.root / "applied").exists())
+        versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
+        self.execute("production_plan", "apply", review=review)
+        self.assertTrue((self.root / "applied").exists())
+
+    def test_noop_approval(self):
+        """A reviewed no-op still binds the template versions."""
+        self.mock_workers()
         for index in range(2, len(self.changes), 2):
-            self.finish_pair(index)
+            self._finish_pair(index)
         review = self.execute("production_plan", "plan")
         with patch.dict(self.changes[2]["change"]["before"], latest_version=14):
             self.execute("production_plan", "apply", False, review)
             self.assertNotIn("Plan review ID " + review, self.output)
         self.execute("production_plan", "apply", review=review)
-        self.assertIn("load acknowledged", self.output)
+        self.assertIn("Applied the production plan.", self.output)
 
-    def test_stale_ack(self):
-        """A prior success cannot approve another apply."""
-        helper = runpy.run_path(str(self.root / "scripts/worker_pins.py"))
-        exchange = helper["exchange"]
-        stale = {"id": "old", "phase": "check", "groups": {}}
-        with patch.dict(
-            exchange.__globals__, transfer=lambda *_, **kwargs: stale
-        ), patch("time.monotonic", side_effect=[0, 1, 92]), patch(
-            "time.sleep"
-        ), self.assertRaises(
-            TimeoutError
-        ):
-            exchange(self.root, "check", {})
+    def test_worker_versions(self):
+        """Reject floating, missing and ambiguous ASG version references."""
+        _, group = self.worker_pair()
+        launch = group["before"]["mixed_instances_policy"][0]["launch_template"][0]
+        spec = launch["launch_template_specification"][0]
+        for version in ("$Latest", "$Default", "0", "13", None):
+            with patch.dict(spec, version=version):
+                self.execute("production_plan", "plan", False)
 
     def test_worker_scope(self):
         """Reject unrelated writes, including nested and unresolved fields."""

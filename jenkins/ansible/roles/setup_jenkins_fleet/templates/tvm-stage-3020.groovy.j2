@@ -18,6 +18,9 @@ import org.jenkinsci.plugins.workflow.actions.LabelAction
 import com.amazonaws.services.securitytoken.AWSSecurityTokenServiceClientBuilder
 import com.amazonaws.services.securitytoken.model.AssumeRoleRequest
 import com.amazonaws.services.securitytoken.model.Tag
+import com.amazonaws.services.autoscaling.AmazonAutoScalingClientBuilder
+import com.amazonaws.services.autoscaling.model.DescribeAutoScalingGroupsRequest
+import com.amazonaws.services.ec2.model.DescribeLaunchTemplateVersionsRequest
 import com.amazonaws.services.ec2.AmazonEC2ClientBuilder
 import com.amazonaws.services.ec2.model.DescribeInstancesRequest
 import com.amazonaws.services.ec2.model.GetConsoleOutputRequest
@@ -27,16 +30,100 @@ import java.util.logging.Logger
 import groovy.json.JsonSlurperClassic
 import groovy.json.JsonOutput
 
+// Read AWS outside Jenkins queue locks. A version is immutable, so fetch its
+// AMI and startup script only when the ASG selects a different version.
+class WorkerGroups3020 {
+    def autoscaling, ec2
+    Map expected
+    String bootSha256
+    private final Logger log=Logger.getLogger('tvm.ci.fleet')
+    private volatile Map state=[until:0L, rows:[:]]
+    volatile boolean initialized
+
+    Map current(String name, String iid, boolean connecting=false) {
+        def view=state
+        def row=view.rows[name]
+        if(System.currentTimeMillis()>=view.until) return null
+        // SSH can start while a worker boots. Only healthy, in-service
+        // members may receive new credentials or start a task.
+        def status=row?.members?.get(iid)
+        if(status=='InService' || (connecting && status?.startsWith('Pending'))) return row.pin
+        null
+    }
+
+    private Map resolve(String name, def asg) {
+        def launch=asg.mixedInstancesPolicy.launchTemplate
+        def spec=launch.launchTemplateSpecification
+        def group=expected[name]
+        assert spec.launchTemplateId==group.template && spec.version==~ /[1-9][0-9]*/
+        assert launch.overrides.every { it.instanceType && !it.launchTemplateSpecification }
+        def prior=state.rows[name]?.pin
+        if(prior && prior.version==spec.version) return prior
+        def request=new DescribeLaunchTemplateVersionsRequest()
+            .withLaunchTemplateId(group.template).withVersions([spec.version])
+        def result=ec2.describeLaunchTemplateVersions(request)
+        assert !result.nextToken && result.launchTemplateVersions.size()==1
+        def row=result.launchTemplateVersions[0]
+        assert row.launchTemplateId==group.template && row.versionNumber.toString()==spec.version
+        def data=row.launchTemplateData
+        assert data.imageId==~ /ami-[0-9a-f]{17}/
+        assert java.security.MessageDigest.getInstance('SHA-256').digest(data.userData.decodeBase64())
+            .encodeHex().toString()==bootSha256
+        [template:group.template, label:group.label, version:spec.version, ami:data.imageId].asImmutable()
+    }
+
+    // Concurrent launches can share a read started after they requested it.
+    void refresh() {
+        long requested=System.nanoTime()
+        synchronized(this) {
+            if(state.started==null || state.started<requested) readGroups()
+        }
+    }
+
+    private void readGroups() {
+        long started=System.nanoTime()
+        long until=System.currentTimeMillis()+15000L
+        def rows=[:]
+        try {
+            def request=new DescribeAutoScalingGroupsRequest().withAutoScalingGroupNames(expected.keySet())
+            def result=autoscaling.describeAutoScalingGroups(request)
+            assert !result.nextToken
+            def groups=result.autoScalingGroups.groupBy{it.autoScalingGroupName}
+            expected.keySet().each { name ->
+                try {
+                    assert groups[name]?.size()==1
+                    def asg=groups[name][0]
+                    def members=asg.instances.findAll{it.healthStatus=='Healthy'}.collectEntries {
+                        [(it.instanceId):it.lifecycleState]
+                    }
+                    rows[name]=[pin:resolve(name,asg),members:members]
+                } catch(Exception | AssertionError e) {
+                    log.warning("TVM held ${name} during AWS verification: ${e.class.simpleName}")
+                }
+            }
+        } catch(Exception | AssertionError e) {
+            log.warning("TVM worker groups unavailable: ${e.class.simpleName}")
+        }
+        state=[started:started,until:until,rows:rows]
+        if(!initialized && rows.size()==expected.size() && System.currentTimeMillis()<state.until) {
+            initialized=true
+            log.info('TVM verified six AWS worker groups')
+        }
+    }
+}
+
 class FleetWait3020 extends CauseOfBlockage {
     String getShortDescription() { 'Waiting for a verified single-use stage assignment' }
 }
 class FleetGate3020 extends QueueTaskDispatcher {
     Set groups
     Map leases
+    WorkerGroups3020 fleet
     @Override CauseOfBlockage canTake(Node node,Queue.BuildableItem item) {
         if(node.class.name!='com.amazon.jenkins.ec2fleet.EC2FleetNode' || !groups.contains(node.cloudName)) return null
         def lease=leases[node.nodeName]
-        if(lease && lease.ready && System.currentTimeMillis()<lease.refreshAt && FleetRoutes3020.current(lease.route) &&
+        if(lease && lease.ready && lease.worker.pin==fleet.current(node.cloudName,node.nodeName) &&
+           System.currentTimeMillis()<lease.refreshAt && FleetRoutes3020.current(lease.route) &&
            lease.node.is(node) && lease.id==item.id && lease.task.is(item.task) &&
            node.toComputer()?.channel?.is(lease.channel) && node.usesRemaining==1) return null
         new FleetWait3020()
@@ -140,23 +227,35 @@ class FleetRoutes3020 {
         return [kind:kind,root:root,sha:sha,policy:policy,label:label,run:run,concurrentMain:branch=='main']
     }
 }
-def cfg=new JsonSlurperClassic().parseText(new String('{{ fleet_settings | to_json | b64encode }}'.decodeBase64(), 'UTF-8'))
+def cfg=new JsonSlurperClassic().parseText(new String('{{ fleet_settings | dict2items | rejectattr('key', 'equalto', 'sourceSha256') | items2dict | to_json(sort_keys=True) | b64encode }}'.decodeBase64(), 'UTF-8'))
 cfg.acceptAfter = {{ fleet_epoch.content | b64decode | trim | int }}L
 assert cfg.acceptAfter > 0L
 def j=Jenkins.get()
 def log=Logger.getLogger('tvm.ci.fleet')
 assert cfg.groups.size()==6 && cfg.catalog.size()==13
+def ec2=AmazonEC2ClientBuilder.standard().withRegion(cfg.region).build()
+def fleet=new WorkerGroups3020(expected:cfg.groups,bootSha256:cfg.bootSha256,ec2:ec2,
+    autoscaling:AmazonAutoScalingClientBuilder.standard().withRegion(cfg.region).build())
 def groups=cfg.groups.keySet() as Set
 def leases=new ConcurrentHashMap()
 def booted=new ConcurrentHashMap()
-def gate=new FleetGate3020(groups:groups,leases:leases)
+def gate=new FleetGate3020(groups:groups,leases:leases,fleet:fleet)
 assert !QueueTaskDispatcher.all().any{it.class.simpleName=='FleetGate3020'}
 QueueTaskDispatcher.all().add(gate)
-def ec2=AmazonEC2ClientBuilder.standard().withRegion(cfg.region).build()
 def sts=AWSSecurityTokenServiceClientBuilder.standard().withRegion(cfg.region).build()
+// Exhaust the one use so EC2 Fleet retires an idle agent even at minimum capacity.
+def exhaust={ n ->
+    if(n.usesRemaining==1) n.decrementUsesRemaining()
+    n.toComputer()?.setAcceptingTasks(false)
+}
 def boot=new FleetBoot3020(groups:groups,check:{ c,n ->
     String iid=n.nodeName
-    def group=cfg.groups[n.cloudName]
+    def group=fleet.current(n.cloudName,iid,true)
+    if(!group) {
+        fleet.refresh()
+        group=fleet.current(n.cloudName,iid,true)
+    }
+    assert group
     def ssh=c.delegatedLauncher
     assert ssh instanceof SSHLauncher && ssh.credentialsId=='jenkins' && ssh.port==22
     assert n.numExecutors==1 && n.mode==Node.Mode.EXCLUSIVE && n.maxTotalUses==1 && n.usesRemaining==1
@@ -166,9 +265,16 @@ def boot=new FleetBoot3020(groups:groups,check:{ c,n ->
     assert instances.size()==1 && instances[0].ownerId==cfg.account && instances[0].instances.size()==1
     def inst=instances[0].instances[0]
     def tags=inst.tags.collectEntries{[(it.key):it.value]}
-    assert tags['aws:autoscaling:groupName']==n.cloudName && tags['aws:ec2launchtemplate:id']==group.template &&
-        tags['aws:ec2launchtemplate:version']==group.version.toString()
-    assert inst.instanceId==iid && inst.imageId==group.ami && !inst.publicIpAddress && inst.state.name=='running'
+    assert inst.instanceId==iid && !inst.publicIpAddress && inst.state.name=='running'
+    assert tags['aws:autoscaling:groupName']==n.cloudName && tags['aws:ec2launchtemplate:id']==group.template
+    def version=tags['aws:ec2launchtemplate:version']
+    if(version!=group.version) {
+        fleet.refresh()
+        group=fleet.current(n.cloudName,iid,true)
+        assert group
+        if(version!=group.version) exhaust(n)
+    }
+    assert version==group.version && inst.imageId==group.ami
     assert inst.vpcId==cfg.vpc && inst.subnetId in cfg.subnets && inst.privateIpAddress==ssh.host
     assert inst.securityGroups*.groupId==[cfg.sg] && inst.iamInstanceProfile?.arn==cfg.profile
     def meta=inst.metadataOptions
@@ -183,9 +289,16 @@ def boot=new FleetBoot3020(groups:groups,check:{ c,n ->
         Thread.sleep(4000)
     }
     assert key && key.decodeBase64().length==51
+    fleet.refresh()
+    def selected=fleet.current(n.cloudName,iid,true)
+    assert selected
+    if(selected!=group) {
+        exhaust(n)
+        throw new IOException('Superseded worker version')
+    }
     ssh.setSshHostKeyVerificationStrategy(new ManuallyProvidedKeyVerificationStrategy('ssh-ed25519 '+key))
     ssh.setPrefixStartSlaveCmd('test -d /run/tvm-stage && test ! -e /run/tvm-stage/claimed && export PATH=/usr/local/bin:$PATH AWS_SHARED_CREDENTIALS_FILE=/run/tvm-stage/credentials AWS_EC2_METADATA_DISABLED=true && ')
-    booted[iid]=n
+    booted[iid]=[node:n,pin:group].asImmutable()
 })
 boot.register()
 // A lease belongs to one queue task and one remoting channel. After a node
@@ -195,6 +308,7 @@ def authorized={ l,renew ->
     if(!c?.channel?.is(l.channel) || !c.online || !j.getNode(l.node.nodeName)?.is(l.node) ||
        !FleetRoutes3020.current(l.route)) return false
     if(!renew) {
+        if(l.worker.pin!=fleet.current(l.node.cloudName,l.node.nodeName)) return false
         def item=j.queue.items.find{it.id==l.id && it.task.is(l.task)}
         return !j.isQuietingDown() && c.idle && l.node.usesRemaining==1 &&
             item instanceof Queue.BuildableItem && FleetRoutes3020.identify(item,cfg)==l.route
@@ -239,26 +353,27 @@ def deliver={ lease,creds,renew ->
         next.delete()
     }
 }
-// Only for unstarted assignments. Keep the claim and exhaust the one use
-// so EC2 Fleet retires the agent even when the pool is at its minimum.
-def retire={ l ->
-    def n=l.node
-    booted.remove(n.nodeName,n)
-    leases.remove(n.nodeName,l)
-    if(n.usesRemaining==1) n.decrementUsesRemaining()
-    n.toComputer()?.setAcceptingTasks(false)
+// Only for unstarted assignments. Keep any existing claim.
+def retire={ worker, lease=null ->
+    def n=worker.node
+    booted.remove(n.nodeName,worker)
+    if(lease) leases.remove(n.nodeName,lease)
+    exhaust(n)
 }
 def retryAfter=[:]
 def tick={
+    // Reuse the scheduling loop. No deployment listener or AWS I/O in canTake.
+    if(!fleet.initialized || (j.queue.items && booted.values().any{it.node.usesRemaining==1})) fleet.refresh()
     long now=System.currentTimeMillis()
     leases.each { iid,l ->
         def c=l.node.toComputer()
+        def selected=fleet.current(l.node.cloudName,iid)
         if(!c || !c.channel?.is(l.channel)) {
-            booted.remove(iid,l.node)
+            booted.remove(iid,l.worker)
             leases.remove(iid,l)
         } else if(l.node.usesRemaining==1 && c.idle &&
-                  (!FleetRoutes3020.current(l.route) || now>=l.refreshAt)) {
-            retire(l)
+                  ((selected && l.worker.pin!=selected) || !FleetRoutes3020.current(l.route) || now>=l.refreshAt)) {
+            retire(l.worker,l)
         } else if(now>=l.refreshAt) {
             try {
                 if(authorized(l,true)) {
@@ -276,10 +391,20 @@ def tick={
     }
     if(j.isQuietingDown()) return
     retryAfter.values().removeAll{it<=now}
-    booted.each { iid,n -> if(!j.getNode(iid)?.is(n)) booted.remove(iid,n) }
-    def free=booted.values().findAll{ n->
+    // Retire idle workers from superseded versions, including warm pool members.
+    def free=[]
+    booted.each { iid,worker ->
+        def n=worker.node
+        if(!j.getNode(iid)?.is(n)) {
+            booted.remove(iid,worker)
+            return
+        }
         def c=n.toComputer()
-        !leases.containsKey(n.nodeName) && c && c.online && c.idle && c.acceptingTasks && n.usesRemaining==1
+        if(leases.containsKey(iid) || !c?.online || !c.idle || !c.acceptingTasks || n.usesRemaining!=1) return
+        def selected=fleet.current(n.cloudName,iid)
+        if(!selected) return
+        if(worker.pin!=selected) retire(worker)
+        else free.add(worker)
     }
     j.queue.items.findAll{it instanceof Queue.BuildableItem}.each{ item->
         if(retryAfter.containsKey(item.id) || leases.values().any{it.id==item.id}) return
@@ -293,14 +418,17 @@ def tick={
                 if(j.queue.cancel(item)) log.info("TVM cancelled superseded docs queue ${item.id}")
                 return
             }
-            def n=free.find{it.labelString==route.label}
-            if(!n) return
+            def worker=free.find{it.node.labelString==route.label}
+            if(!worker) return
+            def n=worker.node
             def channel=n.toComputer()?.channel
             if(!channel) return
-            free.remove(n)
-            lease=new ConcurrentHashMap([route:route,task:item.task,node:n,id:item.id,channel:channel,ready:false])
+            free.remove(worker)
+            lease=new ConcurrentHashMap([route:route,task:item.task,worker:worker,node:n,id:item.id,channel:channel,ready:false])
             // STS errors leave the worker untouched. Once claimed it must never be reused.
+            if(worker.pin!=fleet.current(n.cloudName,n.nodeName)) return
             def creds=request(lease)
+            fleet.refresh()
             if(!authorized(lease,false)) return
             if(leases.putIfAbsent(n.nodeName,lease)!=null) return
             def dir=new FilePath(channel,'/run/tvm-stage')
@@ -309,6 +437,7 @@ def tick={
             // Host-only docs deployment gets no Docker image or ECR grant.
             def image=cfg.catalog[route.kind]
             if(image) dir.child('image').write(image.repository+'@'+image.digest+'\n','UTF-8')
+            assert authorized(lease,false)
             deliver(lease,creds,false)
             assert authorized(lease,false)
             lease.ready=true
@@ -316,7 +445,7 @@ def tick={
             log.info("TVM assigned queue ${item.id} to ${n.nodeName} for ${route.kind}")
         }catch(Exception | AssertionError e){
             retryAfter[item.id]=System.currentTimeMillis()+TimeUnit.SECONDS.toMillis(30)
-            if(lease && !lease.ready && leases[lease.node.nodeName]?.is(lease)) retire(lease)
+            if(lease && !lease.ready && leases[lease.node.nodeName]?.is(lease)) retire(lease.worker,lease)
             log.warning("TVM assignment held ${item.id} ${e.class.simpleName}")
         }
     }
@@ -324,5 +453,5 @@ def tick={
 Timer.get().scheduleWithFixedDelay({
     try{tick()}catch(Exception | AssertionError e){log.warning('TVM fleet loop failed '+e.class.simpleName)}
 } as Runnable,5L,5L,TimeUnit.SECONDS)
-log.info('TVM single-use worker scheduling installed')
+log.info('TVM single-use worker scheduling installed with AWS verification')
 return null

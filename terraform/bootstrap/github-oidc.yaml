@@ -8,7 +8,7 @@ Parameters:
     Default: 'no'
     AllowedValues: ['no', 'yes']
   EnableWorkerReload:
-    Description: Keep enabled for live pins across controller restarts
+    Description: Allow the Jenkins controller to verify worker launch template versions
     Type: String
     Default: 'no'
     AllowedValues: ['no', 'yes']
@@ -135,13 +135,21 @@ Resources:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Action: s3:GetObject
-            Resource:
-              - arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/probe.json
-              - arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/pins.json
-          - Effect: Allow
-            Action: s3:PutObject
-            Resource: arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/ack.json
+            Action: ec2:DescribeLaunchTemplateVersions
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: us-west-2
+          # EC2 Fleet updates group capacity. Only deployment tooling should
+          # create or change the templates used to check incoming workers.
+          - Effect: Deny
+            Action:
+              - ec2:CreateLaunchTemplate
+              - ec2:CreateLaunchTemplateVersion
+              - ec2:ModifyLaunchTemplate
+              - ec2:DeleteLaunchTemplate
+              - ec2:DeleteLaunchTemplateVersions
+            Resource: '*'
 
   DeploymentAccess:
     Type: AWS::IAM::ManagedPolicy
@@ -150,7 +158,7 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          # Compare the two explicit versions on interrupted AMI rollouts.
+          # Compare active and latest versions after a rollback or interruption.
           - Effect: Allow
             Action: ec2:DescribeLaunchTemplateVersions
             Resource: '*'
@@ -160,14 +168,6 @@ Resources:
           - Effect: Allow
             Action: s3:PutObject
             Resource: arn:aws:s3:::tvm-ci-terraform-state-new/env:/tvm-ci-prod/tfstate
-          - Effect: Allow
-            Action: s3:PutObject
-            Resource:
-              - arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/probe.json
-              - arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/pins.json
-          - Effect: Allow
-            Action: s3:GetObject
-            Resource: arn:aws:s3:::tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/ack.json
           - Effect: Allow
             Action: sts:AssumeRole
             Resource: arn:aws:iam::477529581014:role/Administrator

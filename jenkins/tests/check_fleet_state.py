@@ -158,9 +158,16 @@ def check_pools(root, cfg, by_name):
             continue
         assert set(group["vpc_zone_identifier"]) == set(cfg["subnets"])
         assert spec["vpc_security_group_ids"] == [cfg["sg"]]
-        assert cfg["groups"][name]["ami"] == spec["image_id"]
-        assert cfg["groups"][name]["version"] == spec["latest_version"]
-        assert cfg["groups"][name]["label"] == cloud["labelString"]
+        assert hashlib.sha256(boot).hexdigest() == cfg["bootSha256"]
+        assert cfg["groups"][name] == {
+            "template": spec["id"],
+            "label": cloud["labelString"],
+        }
+        launch = group["mixed_instances_policy"][0]["launch_template"][0]
+        selected = launch["launch_template_specification"][0]
+        assert selected["launch_template_id"] == spec["id"]
+        assert selected["version"] == str(spec["latest_version"])
+        assert re.fullmatch("ami-[0-9a-f]{17}", spec["image_id"])
         assert cloud["restrictUsage"] and cloud["privateIpUsed"]
         assert cloud["numExecutors"] == cloud["maxTotalUses"] == 1
         assert (
