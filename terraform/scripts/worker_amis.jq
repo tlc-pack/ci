@@ -29,10 +29,10 @@ def check_pair($name; $ami):
        $lt.before.image_id != $ami and $lt.after_unknown.latest_version == true and
        ($asg.after_unknown | getpath($version)) == true
     then {count:2}
-    # Terraform may have created the new version just before an interruption.
-    # Require an explicit adjacent pin and verify both versions in EC2.
+    # A rollback can leave the ASG several versions behind. Resume only
+    # to the explicit latest version, verified against the active one in EC2.
     elif $lt.actions == ["no-op"] and $lt.before == $lt.after and
-         $previous + 1 == $latest and
+         $previous < $latest and
          ($asg.after | getpath($version)) == ($latest | tostring) and
          ($asg.after_unknown | getpath($version)) != true
     then {count:1}

@@ -190,7 +190,7 @@ esac
 set -eu
 [[ "$1 $2" == "ec2 describe-launch-template-versions" && "$4" == us-west-2 ]]
 [[ "$6" == lt-0123456789abcdef0 && "$7" == --versions ]]
-[[ "$8 $9" == "12 13" || "$8 $9" == "10 12" ]]
+[[ "$8 $9" == "12 13" || "$8 $9" == "11 13" || "$8 $9" == "10 12" ]]
 cat versions.json
 """)
         aws.chmod(0o700)
@@ -283,10 +283,19 @@ cat versions.json
         self.assertIn("Applied the production plan.", self.output)
 
     def test_split_pair(self):
-        """Only accept the adjacent version when EC2 confirms an AMI-only diff."""
+        """Resume an interrupted update with or without a prior ASG rollback."""
         self.mock_workers()
         self._finish_pair(2, template_only=True)
         self._finish_pair(4)
+        for previous in (12, 11):
+            with self.subTest(previous=previous):
+                self._check_split_pair(previous)
+                (self.root / "applied").unlink()
+
+    def _check_split_pair(self, previous):
+        group = self.changes[3]["change"]
+        launch = group["before"]["mixed_instances_policy"][0]["launch_template"][0]
+        launch["launch_template_specification"][0]["version"] = str(previous)
         rows = [
             {
                 "LaunchTemplateId": "lt-0123456789abcdef0",
@@ -296,7 +305,7 @@ cat versions.json
                     "UserData": "private-plan",
                 },
             }
-            for number, digit in [(13, "1"), (12, "3")]
+            for number, digit in [(13, "1"), (previous, "3")]
         ]
         versions = self.root / "versions.json"
         versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
@@ -311,10 +320,10 @@ cat versions.json
             self.assertNotIn("Plan review ID " + review, self.output)
         self.assertFalse((self.root / "applied").exists())
         versions.write_text(json.dumps({"LaunchTemplateVersions": rows}))
-        group = self.changes[3]["change"]
         spec = group["after"]["mixed_instances_policy"][0]["launch_template"][0]
         for obj, field, value in [
             (group["after"], "max_size", 9),
+            (spec["launch_template_specification"][0], "version", "12"),
             (spec["launch_template_specification"][0], "version", "14"),
             (
                 spec["launch_template_specification"][0],

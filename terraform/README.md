@@ -150,9 +150,10 @@ For a planned rollback, follow the routine rollout with the previous AMI IDs.
 After a manual rollback, the next AMI rollout compares the active version
 with the latest version in EC2 and stops if other settings differ.
 
-If only a template updated, review a fresh worker plan. Terraform can finish
-an adjacent version change when the two versions differ only in AMI and the
-new image matches Git. Review any other drift separately.
+If Terraform created a template version but stopped before updating the ASG,
+run a fresh **worker-amis** plan and review it before applying. The workflow
+can skip intervening versions after a rollback. It verifies that the active
+and latest versions differ only in AMI and that the latest image matches Git.
 
 ### Full fleet configuration changes
 
