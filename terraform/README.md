@@ -6,10 +6,23 @@ SSH host key, launch template, pipeline and stage. Workers use a short-lived
 session for that stage’s ECR pulls and S3 paths. Only main builds can deploy docs.
 Keep registry publishing on separate trusted infrastructure.
 
+## Choose the operation
+
+In [Actions → terraform apply](https://github.com/tlc-pack/ci/actions/workflows/terraform_apply.yml),
+run on `main`. Select **plan**, review the summary, then **apply** with the
+same scope, revision and review ID. A push only runs a full plan.
+
+| Scope | When to use it | Effect |
+| --- | --- | --- |
+| `worker-amis` (manual default) | [Routine image rollouts](#refresh-worker-amis-with-the-installed-controller) | Updates worker templates and group versions. Jenkins verifies workers against AWS |
+| `fleet-baseline` | Initialize fleet outputs for Ansible | Saves fleet outputs to state. Rejects managed resource changes |
+| `full` | Infrastructure changes and [imports](#one-time-adoption-of-existing-resources) | Reviews the entire workspace, requires a separate controller deployment for hook changes |
+
 ## Verify changes
 
-Run from the repository root. The first command uses mock providers and needs
-Terraform 1.9.8, jq, Python 3.9+, PyYAML, Ansible and Groovy 2.4.21. The second
+Run from the repository root. The [PR workflow](../.github/workflows/terraform_plan.yml)
+also runs the first command with mock providers. It needs Terraform 1.9.8,
+jq, Python 3.9+, PyYAML, Ansible, Java 21 and Groovy 2.4.21. The second
 compares the [catalog](fleet/catalog.json) with both projects’ Jenkinsfiles,
 helpers and Docker image requests. It expects sibling checkouts by default.
 
@@ -89,6 +102,7 @@ in the [production VPC](vars/tvm-ci-prod.auto.tfvars). Keep state, credentials
 and complete plans private.
 
 1. Select **Actions → terraform apply → Run workflow → main → preview-import**.
+   Use **full** scope for all three adoption steps.
    Enter the controller and security group IDs. Check the two roles, one
    instance profile, four inline policies and one security group. Already
    managed resources are skipped. If everything is managed, go to **plan**.
@@ -109,114 +123,51 @@ keys and jobs volume together. A blank XFS volume has no build history.
 
 ## Refresh worker AMIs with the installed controller
 
-Complete state adoption and [enable live updates](#enable-live-worker-updates-once)
-once. For each subsequent [Packer build](../packer/README.md), review and
-merge the three AMI IDs. Leave Jenkins running throughout the rollout.
+After each [Packer build](../packer/README.md), review and merge the three
+AMI IDs. Leave Jenkins running throughout the rollout.
 
-1. Open **Actions → terraform apply → Run workflow → main**. Choose **plan**
-   and check **Update only worker AMIs and ASG template versions**.
-   The automatic push plan covers the full infrastructure and has a different
-   review ID.
-2. Review the paired image and ASG template version changes for up to eight
-   worker groups and the `fleet_guard` output. An interrupted rollout may
-   also show a [remaining ASG version change](#if-a-live-update-fails).
-   The scoped plan preserves
-   IAM, security groups, fleet sizes, descriptions and legacy ARM. Copy
-   the worker plan review ID from the run summary.
-3. Run **apply** on the same revision with the same checkbox and review ID.
-   Expect `Jenkins worker pin load acknowledged for six guarded fleets.`
-   The two CPU-Small Prepare pools use the updated templates directly.
-   Keep both Jenkins image workflows and the restart playbook out of this
-   operation.
-4. Check a fresh TVM and TIRX build for the expected AMIs, cached layers,
-   artifact transfer and GitHub results. Existing workers, including warm
-   GPUs, can finish their original single use. An acknowledgement confirms
-   the live configuration only. It does not replace existing EC2 instances.
+1. In **Actions → terraform apply → Run workflow**, select `main`, **plan**
+   and **worker-amis**. The automatic push plan has scope **full** and a
+   different review ID.
+2. Review the AMI and ASG version changes for up to eight pools. The only
+   permitted output change is the production variables file checksum.
+   Copy the review ID from the summary and run **apply** on the same revision
+   with scope **worker-amis**. This leaves IAM, security groups, fleet sizes
+   and legacy ARM unchanged.
+3. Check a fresh TVM and TIRX build for the expected AMIs, cached layers,
+   artifact transfer and GitHub results. Terraform reports AWS changes.
+   Jenkins verifies workers independently. Running stages can finish.
+   Idle workers from superseded versions retire as Jenkins processes work.
 
-### Enable live worker updates once
+### Rollback and interrupted updates
 
-Use the reviewed main revision on the existing guarded controller. This
-requires the installed fleet startup hook, Java 21 and the AWS SDK v1 S3
-client on Jenkins' plugin classpath ([AWS SDK Minimal](https://plugins.jenkins.io/aws-java-sdk-minimal/)).
+For immediate rollback, an authorized operator can select a previous numbered
+version of the same launch template on the affected ASG. Preserve the mixed
+instances policy and instance types. The version must use the approved startup
+script and worker settings. Jenkins accepts a lower version as soon as it
+verifies the selection. Reconcile the AMI IDs in Git before the next apply.
+For a planned rollback, follow the routine rollout with the previous AMI IDs.
+After a manual rollback, the next AMI rollout compares the active version
+with the latest version in EC2 and stops if other settings differ.
 
-1. Update the existing `tvm-ci-github-oidc` CloudFormation stack with
-   [github-oidc.yaml](bootstrap/github-oidc.yaml). Keep **EnableDeployment**
-   set to **yes** and set **EnableWorkerReload** to **yes**. Leave the latter
-   enabled even when pausing deployments so Jenkins can recover its pins on
-   restart. Review the change set for `DeploymentAccess` and the new
-   `WorkerReload` policy on `jenkins_fleet_role`. Wait for `UPDATE_COMPLETE`.
-   The deploy role writes the probe and pins and reads the acknowledgement.
-   The controller has the reverse permissions on these three objects under
-   `s3://tvm-ci-terraform-state-new/jenkins/tvm-ci-prod/worker-ami/`.
-   The new policy grants no access to Terraform state or to build agents.
-   For interrupted updates, the deployment role also needs
-   `ec2:DescribeLaunchTemplateVersions` in us-west-2 to compare the old and
-   new versions. The plan role already has this read permission.
-2. From a trusted, clean checkout at that revision, set `JENKINS_PRIVATE_IP`
-   to the controller's verified private IP. Run this from the repository
-   root using your existing SSH agent and verified host key.
-
-   ```bash
-   ssh -o StrictHostKeyChecking=yes "ubuntu@${JENKINS_PRIVATE_IP:?}" '
-     set -eu
-     d=/var/jenkins/home/init.groovy.d
-     sudo -n test -s "$d/tvm-stage-3020.groovy"
-     f=$(mktemp)
-     trap "rm -f $f" EXIT
-     cat > "$f"
-     test -s "$f"
-     sudo -n install -o root -g 1000 -m 0640 "$f" "$d/tvm_worker_pins.groovy"
-   ' < terraform/scripts/tvm_worker_pins.groovy
-   ```
-
-3. In **Manage Jenkins → Script Console**, run this once to activate the
-   installed file immediately. It loads automatically on future startups.
-
-   ```groovy
-   def j = jenkins.model.Jenkins.get()
-   def hook = new File(j.rootDir, 'init.groovy.d/tvm_worker_pins.groovy')
-   println new GroovyShell(j.pluginManager.uberClassLoader).evaluate(hook)
-   ```
-
-   Expect `Worker reload installed for six guarded fleets`. The adapter
-   requires a single `FleetBoot3020` listener and `FleetGate3020` dispatcher
-   and the existing listener's captured configuration. If the hook changes,
-   check compatibility before rollout. Run the offline tests from the repo
-   root with `groovy terraform/scripts/tests/worker_pins.groovy` and
-   `python3 -IB -m unittest discover -s terraform/scripts/tests -p test_rollout.py`.
-
-### If a live update fails
-
-The controller checks for requests every ten seconds. It swaps all six
-rows together, preserving template IDs, labels, trusted pipelines, queue
-holds and active leases. A worker connecting during the brief gap between
-the AWS update and acknowledgement may need to reconnect.
-
-- **Before apply**, the workflow waits up to 90 seconds for a fresh reply.
-  It [creates an initial marker only if no saved pins exist](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
-  If Jenkins cannot read the object, check S3 access and the controller
-  log for `tvm.ci.worker-pins`. A full controller deployment can supersede
-  an older snapshot. Jenkins keeps the newer settings and reports them.
-- **After an interruption**, run a fresh worker-only **plan**, review it,
-  then run **apply** with the new ID. Jenkins may lag behind groups that
-  already reached the reviewed AMI. Pending groups must still match their
-  current ASG pins. A plan with zero changes republishes the applied settings.
-- **If only the template updated**, the workflow can finish the ASG switch
-  to the next numeric version of the same template. Both plan and apply
-  compare the two versions in EC2. Only the image may differ and the new
-  image must match the reviewed AMI. Other differences require separate
-  review. Never edit the S3 files manually.
-
-To roll back, review a PR pinning the previous AMIs and deploy them in new
-launch template versions.
+If Terraform created a template version but stopped before updating the ASG,
+run a fresh **worker-amis** plan and review it before applying. The workflow
+can skip intervening versions after a rollback. It verifies that the active
+and latest versions differ only in AMI and that the latest image matches Git.
 
 ### Full fleet configuration changes
 
-Reserve [refresh_fleet.yaml](scripts/refresh_fleet.yaml) for replacing
-the full configuration, including the trusted stage catalog or hook code.
-This separate operation requires a maintenance window. Drain running builds
-and reconcile temporary queue holds before restarting. From the same
-reviewed revision with private SSH and read access to production state, run
+The controller needs **EnableWorkerReload** set to **yes** in the
+[OIDC stack](bootstrap/github-oidc.yaml) to read launch template versions.
+If the fleet outputs are missing or outdated, run **fleet-baseline** first.
+
+Use [refresh_fleet.yaml](scripts/refresh_fleet.yaml) for the initial migration
+and for changes to the hook or trusted stage catalog. Changes confined to the
+fleet role and tests skip the controller image build. Start from a clean,
+reviewed checkout matching the Terraform outputs. Use a control host with
+Ansible, jq, AWS CLI read access to production state, and verified private
+SSH access to the controller. Set `JENKINS_PRIVATE_IP` to the verified address.
+Preview the rendered configuration before scheduling maintenance.
 
 ```bash
 export GITHUB_WORKSPACE="$(git rev-parse --show-toplevel)"
@@ -225,14 +176,17 @@ ansible-playbook -i 'jenkins_head_node,' -u ubuntu -b \
   "$GITHUB_WORKSPACE/terraform/scripts/refresh_fleet.yaml" --check
 ```
 
-Remove `--check` after review and put Jenkins in quiet mode first. The playbook
-backs up the fleet files under `/root`, restarts Jenkins and checks that the
-same image loaded. Restore a matching backup relative to `/var/jenkins`
-with Jenkins stopped if needed.
+For a change, schedule a maintenance window, put Jenkins in quiet mode,
+drain builds and reconcile temporary queue holds. Repeat the command without
+`--check`. The playbook backs up both files under `/root`, restarts the existing
+service on a configuration change and verifies the same image logged
+`TVM verified six AWS worker groups` and completed Jenkins startup. Confirm
+Jenkins is accepting work. To roll back, stop Jenkins, restore both files from
+the recorded archive relative to `/var/jenkins` and start the same service.
 
 ## Deploy a controller image
 
-1. Review the **plan** for unexpected IAM, capacity, controller or disk changes.
+1. Use scope **full** for both operations. Review the **plan** for unexpected IAM, capacity, controller or disk changes.
    Select **apply** on main and provide the plan review ID. This recomputes
    the plan and checks the revision and changes before applying that saved plan.
    Replan on mismatch. Deletions and replacements require separate review.
@@ -263,10 +217,12 @@ minutes before expiry, only for the same running task, worker and connection.
 Check the controller log for `TVM assignment held` or `TVM renewal failed`.
 
 Compare desired and healthy capacity, suspended processes, Spot availability
-and subnet capacity. Compare
-`terraform output -json fleet_guard` with the running worker template version
-and the queued job’s label, revision and stage. Check the read-write jobs
-mount and Docker network if the controller fails to start.
+and subnet capacity. Compare the ASG's mixed instances launch template ID
+and numeric version with the running instance. Check the actual image against
+that version and look for `TVM held` or `TVM worker groups unavailable` in
+the controller log. Missing or expired AWS data blocks new assignments.
+Check the queued label, revision and stage. Check the read-write jobs mount
+and Docker network if the controller fails to start.
 
 For a full controller rollback, drain affected workers, restore the catalog and
 controller code, then repeat the rollout. Keep the worker profile restricted.

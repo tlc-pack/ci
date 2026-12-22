@@ -1,5 +1,5 @@
 ---
-# Run after a worker AMI change, from a control host with private SSH access.
+# Install the managed hook once or update fleet code. Routine AMI rollouts skip this playbook.
 # Reuse the existing Jenkins service, image, plugin directory and credentials.
 - name: Activate Terraform worker settings on the existing Jenkins controller
   hosts: jenkins_head_node
@@ -38,15 +38,16 @@
         {% endraw %}
         unit=$(systemctl show jenkins.service --property=ExecStart --value)
         printf '%s\n' "$unit" | grep -Fq -- " $tag "
-        printf '%s\n' "$image"
+        printf '%s\n' "$image" "$stamp"
       register: controller_image
       changed_when: false
       check_mode: false
 
-    # The role adopts the original cutoff on its first run. In check mode
-    # the copy is simulated, so the role cannot read the new file back.
-    - name: End the preflight here in check mode
-      ansible.builtin.meta: end_play
+    # The role simulates the cutoff copy in check mode. Read the original
+    # to validate and render the same hook before scheduling maintenance.
+    - name: Use the existing cutoff for the dry run
+      ansible.builtin.set_fact:
+        fleet_cutoff_path: "{{ controller_image.stdout_lines[1] }}"
       when: ansible_check_mode
 
     - name: Require a quiet controller with no busy executors
@@ -60,6 +61,7 @@
         printf '%s' "$quiet" | jq -e '.quietingDown == true' >/dev/null
         printf '%s' "$busy" | jq -e '.busyExecutors == 0' >/dev/null
       changed_when: false
+      when: not ansible_check_mode
 
     - name: Save the existing fleet files together for rollback
       ansible.builtin.shell: |
@@ -70,17 +72,36 @@
           home/init.groovy.d/tvm-stage-3020.groovy
         echo "$backup"
       register: fleet_backup
+      when: not ansible_check_mode
 
     - name: Report the rollback archive on the controller
       ansible.builtin.debug:
         var: fleet_backup.stdout
+      when: not ansible_check_mode
 
   roles:
     - role: ../../jenkins/ansible/roles/setup_jenkins_fleet
 
   post_tasks:
+    # A previous run may have staged both files and stopped before restart.
+    - name: Check for fleet files staged since the current container started
+      ansible.builtin.shell: |
+        set -eu
+        {% raw %}
+        started=$(docker container inspect -f '{{.State.StartedAt}}' jenkins)
+        {% endraw %}
+        find /var/jenkins/casc/fleet_config.yaml \
+          /var/jenkins/home/init.groovy.d/tvm-stage-3020.groovy \
+          -newermt "$started" -print -quit
+      register: staged_fleet
+      changed_when: false
+      when: not ansible_check_mode
+
     - name: Restart only the existing Jenkins service to load the hook
       ansible.builtin.command: systemctl restart jenkins.service
+      when:
+        - not ansible_check_mode
+        - fleet_casc.changed or fleet_hook.changed or staged_fleet.stdout != ""
 
     - name: Verify the same image loaded the worker hook and finished startup
       ansible.builtin.shell: |
@@ -91,11 +112,13 @@
         {% endraw %}
         test "$current" = "$EXPECTED_IMAGE true"
         docker logs jenkins 2>&1 |
-          grep -Fq 'TVM single-use worker scheduling installed'
+          grep -Fq 'TVM single-use worker scheduling installed with AWS verification'
+        docker logs jenkins 2>&1 | grep -Fq 'TVM verified six AWS worker groups'
         docker logs jenkins 2>&1 | grep -Fq 'Jenkins is fully up and running'
       environment:
-        EXPECTED_IMAGE: "{{ controller_image.stdout }}"
+        EXPECTED_IMAGE: "{{ controller_image.stdout_lines[0] }}"
       register: fleet_ready
+      when: not ansible_check_mode
       changed_when: false
       until: fleet_ready.rc == 0
       retries: 60

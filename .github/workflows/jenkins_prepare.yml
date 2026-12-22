@@ -6,6 +6,9 @@ on:
       - main
     paths:
       - jenkins/**
+      # Fleet configuration uses the existing image and its own playbook.
+      - '!jenkins/ansible/roles/setup_jenkins_fleet/**'
+      - '!jenkins/tests/**'
   workflow_dispatch:
 
 permissions:

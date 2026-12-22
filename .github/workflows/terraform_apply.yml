@@ -13,10 +13,13 @@ on:
         type: choice
         options: [plan, preview-import, import, apply]
         default: plan
-      worker_amis_only:
-        description: Update only worker AMIs and ASG template versions
-        type: boolean
-        default: false
+      scope:
+        description: >-
+          Use worker-amis for routine updates, fleet-baseline for initial setup,
+          full for infrastructure or import
+        type: choice
+        options: [worker-amis, fleet-baseline, full]
+        default: worker-amis
       review_id:
         description: Review ID for import or apply
         type: string
@@ -43,6 +46,8 @@ jobs:
     environment: ${{ (inputs.operation == 'apply' || inputs.operation == 'import') && 'tvm-ci-production' || 'tvm-ci-plan' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      PLAN_SCOPE: ${{ github.event_name == 'push' && 'full' || inputs.scope }}
     defaults:
       run:
         working-directory: terraform
@@ -58,22 +63,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ inputs.operation || 'plan' }}
-          WORKER_AMIS_ONLY: ${{ inputs.worker_amis_only || false }}
           REVIEW_ID: ${{ inputs.review_id }}
           TVM_CONTROLLER_ID: ${{ inputs.controller_id }}
           TVM_STAGE_SG_ID: ${{ inputs.stage_sg_id }}
         run: |
           set -euo pipefail
           case "$OPERATION" in
-            plan|apply) ;;
+            plan|apply) [[ "$PLAN_SCOPE" =~ ^(worker-amis|fleet-baseline|full)$ ]] ;;
             preview-import|import)
-              [[ "$WORKER_AMIS_ONLY" == false ]]
+              [[ "$PLAN_SCOPE" == full ]]
               [[ "$TVM_CONTROLLER_ID" =~ ^i-[0-9a-f]{17}$ ]]
               [[ "$TVM_STAGE_SG_ID" =~ ^sg-[0-9a-f]{17}$ ]]
               ;;
             *) exit 1 ;;
           esac
-          echo "Production $OPERATION at $GITHUB_SHA"
+          echo "Production $OPERATION ($PLAN_SCOPE) at $GITHUB_SHA"
           ref="repos/$GITHUB_REPOSITORY/git/ref/heads/main"
           [[ $(gh api "$ref" --jq .object.sha) == "$GITHUB_SHA" ]]
           if [[ "$OPERATION" == import || "$OPERATION" == apply ]]; then
@@ -90,7 +94,6 @@ jobs:
       - name: Run selected production operation
         env:
           TF_WORKSPACE: tvm-ci-prod
-          WORKER_AMIS_ONLY: ${{ inputs.worker_amis_only || false }}
           TF_VAR_plan_with_caller: ${{ inputs.operation != 'apply' && inputs.operation != 'import' }}
           TF_VAR_tvm_bot_webhook_secret: ${{ secrets.TVM_BOT_WEBHOOK_SECRET }}
           TF_VAR_tvm_bot_github_token: ${{ secrets.TVM_BOT_GITHUB_TOKEN }}

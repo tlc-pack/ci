@@ -6,6 +6,9 @@ on:
     branches: [main]
     paths:
       - 'terraform/**'
+      - 'jenkins/ansible/roles/setup_jenkins_fleet/**'
+      - 'jenkins/jenkins-jobs/prod/**'
+      - 'jenkins/tests/**'
       - '.github/workflows/terraform_*.yml'
 
 # PRs, including forks, only exercise mock AWS resources. Production state
@@ -31,9 +34,11 @@ jobs:
       - name: Test the import and apply scripts with simulated plans
         run: |
           python3 -IB -m unittest discover -s scripts/tests -p test_rollout.py
-      - name: Validate without connecting to production
+      - name: Validate Terraform and exercise the rendered Jenkins fleet hook
+        working-directory: .
         run: |
-          terraform init -backend=false -input=false
-          terraform validate
-      - name: Test fleet using mock providers
-        run: terraform test -var-file=vars/tvm-ci-prod.auto.tfvars
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ansible-core groovy python3-yaml
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          GROOVY_JAR=/usr/share/java/groovy-all.jar jenkins/tests/fleet.sh

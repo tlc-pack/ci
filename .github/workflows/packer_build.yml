@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - packer/**
+      - '!packer/README.md'
       - terraform/fleet/catalog.json
     branches: [main]
   workflow_dispatch:

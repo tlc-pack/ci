@@ -20,10 +20,25 @@ make_plan() {
 	terraform show -json "$plan" >"$work/changes.json"
 }
 
+# Refuse legacy invocations instead of silently widening them to a full apply.
+[[ -z ${WORKER_AMIS_ONLY+x} ]] || {
+	echo "Use PLAN_SCOPE=worker-amis or full" >&2
+	exit 2
+}
+scope=${PLAN_SCOPE-full}
+case "$scope" in
+full | worker-amis | fleet-baseline) ;;
+*) exit 2 ;;
+esac
 make_plan
-scope=${WORKER_AMIS_ONLY:-false}
-if [[ $scope == true ]]; then
-	echo "Worker AMIs only. Deferring IAM, security group, sizes and legacy ARM."
+if [[ $scope != full ]]; then
+	ignore=description
+	if [[ $scope == fleet-baseline ]]; then
+		echo "Fleet baseline only. Save fleet outputs for the initial Jenkins installation. No managed resource changes."
+		ignore="description, image_id"
+	else
+		echo "Worker AMIs only. Deferring IAM, security group, sizes and legacy ARM."
+	fi
 	# Read the unpinned ARM image from the refreshed plan. Never substitute
 	# the latest stock image for this held group.
 	legacy=$(jq -er '
@@ -33,7 +48,7 @@ if [[ $scope == true ]]; then
 	[[ $legacy =~ ^ami-[0-9a-f]{17}$ ]]
 
 	# Only the disposable copy gets overrides. Keep Terraform's full dependency
-	# graph so fleet_guard is saved with the six new template versions.
+	# graph so the applied source hashes stay in sync.
 	# Preserve file modes under umask 077. They affect the tvm_bot ZIP hash.
 	cp -Rp . "$work/terraform"
 	cd "$work/terraform"
@@ -57,15 +72,13 @@ EOF
 	cat >modules/autoscaler/worker_override.tf <<EOF
 resource "aws_launch_template" "autoscaler" {
   image_id = coalesce(var.ami_id, "$legacy")
-  lifecycle { ignore_changes = [description] }
+  lifecycle { ignore_changes = [$ignore] }
 }
 resource "aws_autoscaling_group" "agents" {
   lifecycle { ignore_changes = [protect_from_scale_in, suspended_processes, max_size] }
 }
 EOF
 	make_plan
-elif [[ $scope != false ]]; then
-	exit 2
 fi
 
 # Report changed fields only. A replacement also contains a delete operation.
@@ -88,9 +101,27 @@ jq -e -r '
      then error("Missing fleet state. Preview and import the recovered bindings first.")
      else empty end)' "$work/changes.json"
 
-if [[ $scope == true ]]; then
+if [[ $scope == fleet-baseline ]]; then
+	# A recovered controller can predate the fleet_guard output. Save the
+	# current bindings for Ansible before the one-time controller migration.
+	jq -e '
+		all(.resource_changes[] | select(.mode == "managed");
+			.change.actions == ["no-op"] and .change.importing == null and .previous_address == null)
+		and all(.output_changes | to_entries[];
+			.value.actions == ["no-op"] or
+			((.key == "fleet_guard" or .key == "fleet_config") and
+			(.value.actions == ["create"] or .value.actions == ["update"])))
+		and (.output_changes.fleet_guard.after.groups | length == 6)
+		and (.output_changes.fleet_guard.after.bootSha256 | test("^[a-f0-9]{64}$"))
+		and (.output_changes.fleet_guard.after.catalog | length == 13)
+		and (.output_changes.fleet_config.after | type == "string" and length > 0)
+	' "$work/changes.json" >/dev/null || {
+		echo "Baseline requires complete fleet outputs and zero managed resource changes." >&2
+		exit 1
+	}
+elif [[ $scope == worker-amis ]]; then
 	jq -e -f scripts/worker_amis.jq "$work/changes.json" >"$work/splits.json"
-	python3 -IB scripts/worker_pins.py verify "$work/splits.json" >"$work/verified.json"
+	python3 -IB scripts/verify_worker_versions.py "$work/splits.json" >"$work/verified.json"
 fi
 echo "Plan checks passed"
 
@@ -101,8 +132,8 @@ review=$(
 		jq -cS '[.resource_changes[] | select(.mode=="managed" and .change.actions!=["no-op"])] |
             sort_by(.address)' "$work/changes.json"
 		jq -cS '.output_changes' "$work/changes.json"
-		if [[ $scope == true ]]; then
-			# Bind both sides of an interrupted update and all unchanged
+		if [[ $scope == worker-amis ]]; then
+			# Bind both versions after rollback or interruption and all unchanged
 			# worker identities to this approval, excluding capacity.
 			cat "$work/verified.json"
 			jq -cS '[.resource_changes[] |
@@ -114,13 +145,16 @@ review=$(
 	} | sha256sum
 )
 echo "Plan review ID ${review%% *}"
-if [[ $mode == plan && $scope == true && -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+if [[ $mode == plan && $scope != full && -n ${GITHUB_STEP_SUMMARY:-} ]]; then
 	{
-		echo '### Worker AMI rollout'
+		echo "### Terraform plan ($scope)"
 		printf 'Review ID **%s**\n\n' "${review%% *}"
-		echo 'After review, run **apply** on this revision with **Update only worker AMIs and ASG template versions** selected.'
-		echo 'Jenkins loads the new worker settings automatically. Keep the controller running.'
-		printf '\n[One-time setup and recovery](https://github.com/tlc-pack/ci/blob/%s/terraform/README.md#enable-live-worker-updates-once)\n' "$revision"
+		echo "After review, run **apply** on this revision with scope **$scope**."
+		if [[ $scope == worker-amis ]]; then
+			echo 'Jenkins reads the selected template versions from AWS. Keep the controller running.'
+		else
+			echo 'Save fleet outputs before installing the Jenkins integration.'
+		fi
 	} >>"$GITHUB_STEP_SUMMARY"
 fi
 if [[ $mode == apply ]]; then
@@ -129,22 +163,10 @@ if [[ $mode == apply ]]; then
 			echo "Plan changed or review ID missing. Review a new plan." >&2
 			exit 1
 		}
-	if [[ $scope == true ]]; then
-		python3 -IB scripts/worker_pins.py check "$work/changes.json" "$work/verified.json" || {
-			echo "Check the Jenkins worker reload hook and S3 access. Terraform was not applied." >&2
-			exit 1
-		}
-	fi
 	terraform apply -input=false -lock-timeout=60s "$plan" >"$work/log" 2>&1 ||
 		{
 			echo "Apply failed. Review state and plan again before retrying." >&2
 			exit 1
 		}
 	echo "Applied the production plan."
-	if [[ $scope == true ]]; then
-		python3 -IB scripts/worker_pins.py load "$work/changes.json" "$work/verified.json" || {
-			echo "AWS applied. Jenkins reload unconfirmed. Review a fresh worker-only plan for recovery." >&2
-			exit 1
-		}
-	fi
 fi
