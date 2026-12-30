@@ -86,7 +86,10 @@ add('package jenkins.scm.api.mixin; class ChangeRequestSCMHead {String name,id; 
 add('package org.jenkinsci.plugins.workflow.actions; class LabelAction {}; class ThreadNameAction {}')
 add('''package org.jenkinsci.plugins.workflow.support.steps
 class ExecutorStepExecution {
-    static class PlaceholderTask implements hudson.model.Queue.Task { def node,ownerExecutable; def getOwnerTask(){ownerExecutable?.parent} }
+    static class PlaceholderTask implements hudson.model.Queue.Task {
+        def node, ownerExecutable
+        def getOwnerTask() { ownerExecutable?.parent }
+    }
 }''')
 add('''package jenkins.util
 class Timer {
@@ -275,7 +278,7 @@ def eligible = { job, head, expected ->
 }
 def approvedHead = change('22222','main')
 def stale = change('22222','before-tirx-split-off')
-def mainHead = [name:'main']
+def mainHead = approvedHead.target
 // New TVM multibranch jobs must be covered by the controller policy.
 def configuredJobs = new File(new File(args[0]).parentFile, 'tvm-jobs.txt').readLines()
 assert decision.JOBS == configuredJobs.toSet()

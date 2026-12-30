@@ -163,8 +163,14 @@ If the fleet outputs are missing or outdated, run **fleet-baseline** first.
 
 Use [refresh_fleet.yaml](scripts/refresh_fleet.yaml) for the initial migration
 and for changes to the hook or trusted stage catalog. Changes confined to the
-fleet role and tests skip the controller image build. Start from a clean,
-reviewed checkout matching the Terraform outputs. Use a control host with
+fleet role, tests and production job YAML skip automatic controller preparation. The fleet playbook
+does not apply job definitions. To publish those, manually run
+[prepare_jenkins](../.github/workflows/jenkins_prepare.yml) on `main` during
+a maintenance window after backing up the controller configuration. Other
+Jenkins changes in the same push can still trigger automatic preparation.
+
+Start from a clean, reviewed checkout matching the Terraform outputs.
+Use a control host with
 Ansible, jq, AWS CLI read access to production state, and verified private
 SSH access to the controller. Set `JENKINS_PRIVATE_IP` to the verified address.
 Preview the rendered configuration before scheduling maintenance.

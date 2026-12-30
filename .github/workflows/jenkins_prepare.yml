@@ -9,6 +9,8 @@ on:
       # Fleet configuration uses the existing image and its own playbook.
       - '!jenkins/ansible/roles/setup_jenkins_fleet/**'
       - '!jenkins/tests/**'
+      # Schedule production job changes explicitly with workflow_dispatch.
+      - '!jenkins/jenkins-jobs/prod/*.yaml'
   workflow_dispatch:
 
 permissions:
