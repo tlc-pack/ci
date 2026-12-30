@@ -7,7 +7,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -38,7 +38,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -67,7 +67,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -98,7 +98,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -127,7 +127,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -156,7 +156,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -185,7 +185,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -216,7 +216,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -247,7 +247,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -278,7 +278,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -309,7 +309,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr
@@ -338,7 +338,7 @@
     scm:
         - github:
             repo: tvm
-            head-filter-regex: '^(?!PR-21219(?:-head|-merge)?$).*$'
+            head-filter-regex: '^(?!PR-(?:21219|21397|21398)(?:-head|-merge)?$).*$'
             repo-owner: apache
             credentials-id: 'tqchen-ci'
             branch-discovery: no-pr

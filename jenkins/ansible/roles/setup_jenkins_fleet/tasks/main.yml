@@ -103,6 +103,35 @@
     that:
       - (fleet_epoch.content | b64decode | trim) is match('^[1-9][0-9]{12}$')
 
+# Check both paths even in --check mode, which skips the migration command.
+- name: Inspect existing worker startup scripts
+  ansible.builtin.stat:
+    path: "/var/jenkins/home/init.groovy.d/{{ item }}"
+    follow: false
+  loop: [tvm-stage-3020.groovy, worker-security.groovy]
+  register: worker_hooks
+
+- name: Require at most one regular worker startup script
+  ansible.builtin.assert:
+    that:
+      - installed_hooks | length <= 1
+      - installed_hooks | rejectattr('stat.isreg') | list | length == 0
+    fail_msg: "Check the worker startup scripts in init.groovy.d before migrating."
+  vars:
+    installed_hooks: "{{ worker_hooks.results | selectattr('stat.exists') | list }}"
+
+# Rename in place so a failed render leaves the previous code available.
+- name: Migrate the existing worker hook without overwriting another hook
+  ansible.builtin.shell: |
+    set -eu
+    mv -nT tvm-stage-3020.groovy worker-security.groovy
+    test ! -e tvm-stage-3020.groovy
+  args:
+    chdir: /var/jenkins/home/init.groovy.d
+    removes: tvm-stage-3020.groovy
+  check_mode: "{{ ansible_check_mode or (verify_fleet_only | default(false)) }}"
+  register: fleet_hook_migration
+
 - name: Stage cloud definitions with the SSH guard before the hook
   ansible.builtin.copy:
     src: "{{ lookup('env', 'GITHUB_WORKSPACE') + '/jenkins/fleet_config.yaml' }}"
@@ -115,8 +144,8 @@
 
 - name: Stage the Jenkins worker registration and session hook
   ansible.builtin.template:
-    src: tvm-stage-3020.groovy.j2
-    dest: /var/jenkins/home/init.groovy.d/tvm-stage-3020.groovy
+    src: worker-security.groovy.j2
+    dest: /var/jenkins/home/init.groovy.d/worker-security.groovy
     owner: root
     group: '1000'
     mode: '0640'
@@ -125,6 +154,6 @@
 
 - name: Require current configuration before deploying a controller image
   ansible.builtin.assert:
-    that: not fleet_hook.changed and not fleet_casc.changed
+    that: not fleet_hook_migration.changed and not fleet_hook.changed and not fleet_casc.changed
     fail_msg: "Run prepare_jenkins with the current Terraform outputs before deploy_jenkins."
   when: verify_fleet_only | default(false)

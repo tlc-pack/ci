@@ -181,8 +181,13 @@ drain builds and reconcile temporary queue holds. Repeat the command without
 `--check`. The playbook backs up both files under `/root`, restarts the existing
 service on a configuration change and verifies the same image logged
 `TVM verified six AWS worker groups` and completed Jenkins startup. Confirm
-Jenkins is accepting work. To roll back, stop Jenkins, restore both files from
-the recorded archive relative to `/var/jenkins` and start the same service.
+Jenkins is accepting work.
+
+Ansible includes `tvm-pr-policy.groovy` in the rendered `worker-security.groovy`
+startup script. It migrates the old script in place. The rollback archive uses
+the new filename even when it contains the previous code. To roll back, stop
+Jenkins, restore both files from the archive relative to `/var/jenkins`, verify
+that only one worker hook is installed, and start the same service.
 
 ## Deploy a controller image
 

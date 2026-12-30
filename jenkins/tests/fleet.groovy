@@ -3,7 +3,18 @@ def cl = new GroovyClassLoader(this.class.classLoader)
 def add = { cl.parseClass(it) }
 add('''package hudson.model
 class Node {enum Mode {EXCLUSIVE}}
-class Queue { static class BuildableItem {long id;def task,assignedLabel} }
+interface Action {}
+class Queue {
+    interface Task {}
+    static class Item { long id; def task,assignedLabel }
+    static class BuildableItem extends Item {}
+    abstract static class QueueDecisionHandler {
+        static def list=[]
+        static def all(){list}
+        abstract boolean shouldSchedule(Task task, List<Action> actions)
+    }
+}
+class Job implements Queue.Task { def name,parent }
 class Computer {def node,delegatedLauncher,channel,online=true,idle=true,acceptingTasks=true,executors=[]}
 class TaskListener {static def NULL=new TaskListener()}
 ''')
@@ -12,6 +23,7 @@ abstract class CauseOfBlockage {abstract String getShortDescription()}
 class QueueTaskDispatcher {
     static def list=[]
     static def all(){list}
+    CauseOfBlockage canRun(hudson.model.Queue.Item i){null}
     CauseOfBlockage canTake(hudson.model.Node n,hudson.model.Queue.BuildableItem i){null}
 }''')
 add('''package hudson.slaves
@@ -70,10 +82,11 @@ class SSHLauncher {
 }''')
 add('package jenkins.model; class Jenkins {static def instance; static def get(){instance}}')
 add('package jenkins.scm.api; class SCMRevisionAction {}')
+add('package jenkins.scm.api.mixin; class ChangeRequestSCMHead {String name,id; def target}')
 add('package org.jenkinsci.plugins.workflow.actions; class LabelAction {}; class ThreadNameAction {}')
 add('''package org.jenkinsci.plugins.workflow.support.steps
 class ExecutorStepExecution {
-    static class PlaceholderTask { def node; def ownerExecutable }
+    static class PlaceholderTask implements hudson.model.Queue.Task { def node,ownerExecutable; def getOwnerTask(){ownerExecutable?.parent} }
 }''')
 add('''package jenkins.util
 class Timer {
@@ -240,7 +253,52 @@ cl.loadClass('jenkins.model.Jenkins').instance = new Expando(
     getNode: { id -> nodes[id] }, queue:queue, isQuietingDown: { false })
 cl.parseClass(script).newInstance().run()
 def boot = cl.loadClass('hudson.slaves.ComputerListener').hook
-def gate = cl.loadClass('hudson.model.queue.QueueTaskDispatcher').list.first()
+def dispatchers = cl.loadClass('hudson.model.queue.QueueTaskDispatcher').list
+def gate = dispatchers.find { it.class.simpleName == 'FleetWorkerDispatcher' }
+def targets = dispatchers.find { it.class.simpleName == 'TvmTargetDispatcher' }
+def decision = cl.loadClass('hudson.model.Queue$QueueDecisionHandler').list.first()
+def change = { id, target ->
+    cl.loadClass('jenkins.scm.api.mixin.ChangeRequestSCMHead').newInstance(
+        name:'PR-' + id, id:id, target:[name:target])
+}
+def targetJob = { parent, name, head ->
+    def factory = new Expando(getBranch:{ job -> [head:head] })
+    cl.loadClass('hudson.model.Job').newInstance(name:name,parent:[fullName:parent,projectFactory:factory])
+}
+def eligible = { job, head, expected ->
+    def run = new Expando(parent:job, getAction:{ c -> [revision:[head:head]] })
+    def task = taskClass.newInstance(ownerExecutable:run)
+    def entry = itemClass.newInstance(task:task)
+    assert decision.shouldSchedule(task,[]) == expected
+    assert (targets.canRun(entry) == null) == expected
+    assert (targets.canTake(null,entry) == null) == expected
+}
+def approvedHead = change('22222','main')
+def stale = change('22222','before-tirx-split-off')
+def mainHead = [name:'main']
+// New TVM multibranch jobs must be covered by the controller policy.
+def configuredJobs = new File(new File(args[0]).parentFile, 'tvm-jobs.txt').readLines()
+assert decision.JOBS == configuredJobs.toSet()
+decision.JOBS.each { parent ->
+    def job = targetJob(parent,approvedHead.name,approvedHead)
+    assert decision.shouldSchedule(job,[])
+    eligible(job,approvedHead,true)
+    eligible(job,stale,false)
+    eligible(job,null,false)
+    def main = targetJob(parent,'main',mainHead)
+    assert decision.shouldSchedule(main,[])
+    eligible(main,mainHead,true)
+    [stale,change('22222',null),change('21219','main'),change('21397','main'),
+     change('21398','main'),[name:'PR-22222'],[name:'release']].each { head ->
+        def denied = targetJob(parent,head.name,head)
+        assert !decision.shouldSchedule(denied,[])
+        eligible(denied,head,false)
+    }
+    assert !decision.shouldSchedule(targetJob(parent,'PR-22222',null),[])
+    assert !decision.shouldSchedule(targetJob(parent,'PR-21398',approvedHead),[])
+}
+assert decision.shouldSchedule(targetJob('unrelated',stale.name,stale),[])
+println 'PASS main-only TVM scheduling, held queue, retrigger and PR retarget checks'
 def tick = cl.loadClass('jenkins.util.Timer').tick
 def fleet = gate.fleet
 def launch = groups[cloud].mixedInstancesPolicy.launchTemplate
@@ -435,7 +493,7 @@ assert count == 8 && comp.channel.size()==1
 println 'PASS renewal scope, task and channel binding, transient outage and completion during renewal'
 println 'PASS boot, key pin, single assignment and reuse rejection'
 
-def router = cl.loadClass('FleetRoutes3020')
+def router = cl.loadClass('FleetStageRoutes')
 cfg.acceptAfter = 12345L
 int total = 0
 cfg.catalog.each { kind, row->
@@ -468,6 +526,10 @@ cfg.catalog.each { kind, row->
             run.execution.loadedScripts.helper = 'modified'
             assert !router.identify(entry, cfg)
             assert !router.identify(make(row, 'PR-21219', suffix, 12), cfg)
+            if (row.job != 'tvm-tirx') {
+                assert !router.identify(make(row, 'PR-21397', suffix, 12), cfg)
+                assert !router.identify(make(row, 'PR-21398', suffix, 12), cfg)
+            }
             total++
         }
     }
