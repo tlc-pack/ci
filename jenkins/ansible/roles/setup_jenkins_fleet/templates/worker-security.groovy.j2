@@ -30,9 +30,11 @@ import java.util.logging.Logger
 import groovy.json.JsonSlurperClassic
 import groovy.json.JsonOutput
 
+{% include 'tvm-pr-policy.groovy' %}
+
 // Read AWS outside Jenkins queue locks. A version is immutable, so fetch its
 // AMI and startup script only when the ASG selects a different version.
-class WorkerGroups3020 {
+class FleetWorkerGroups {
     def autoscaling, ec2
     Map expected
     String bootSha256
@@ -112,24 +114,24 @@ class WorkerGroups3020 {
     }
 }
 
-class FleetWait3020 extends CauseOfBlockage {
+class FleetWorkerBlocked extends CauseOfBlockage {
     String getShortDescription() { 'Waiting for a verified single-use stage assignment' }
 }
-class FleetGate3020 extends QueueTaskDispatcher {
+class FleetWorkerDispatcher extends QueueTaskDispatcher {
     Set groups
     Map leases
-    WorkerGroups3020 fleet
+    FleetWorkerGroups fleet
     @Override CauseOfBlockage canTake(Node node,Queue.BuildableItem item) {
         if(node.class.name!='com.amazon.jenkins.ec2fleet.EC2FleetNode' || !groups.contains(node.cloudName)) return null
         def lease=leases[node.nodeName]
         if(lease && lease.ready && lease.worker.pin==fleet.current(node.cloudName,node.nodeName) &&
-           System.currentTimeMillis()<lease.refreshAt && FleetRoutes3020.current(lease.route) &&
+           System.currentTimeMillis()<lease.refreshAt && FleetStageRoutes.current(lease.route) &&
            lease.node.is(node) && lease.id==item.id && lease.task.is(item.task) &&
            node.toComputer()?.channel?.is(lease.channel) && node.usesRemaining==1) return null
-        new FleetWait3020()
+        new FleetWorkerBlocked()
     }
 }
-class FleetBoot3020 extends ComputerListener {
+class FleetWorkerListener extends ComputerListener {
     Set groups
     Closure check
     @Override void preLaunch(Computer computer,TaskListener listener) {
@@ -141,7 +143,7 @@ class FleetBoot3020 extends ComputerListener {
           catch(Exception | AssertionError e) {throw new hudson.AbortException('TVM denied agent launch: '+e.class.simpleName)}
     }
 }
-class FleetRoutes3020 {
+class FleetStageRoutes {
     static String hash(String text) {
         java.security.MessageDigest.getInstance('SHA-256').digest(text.getBytes('UTF-8')).encodeHex().toString()
     }
@@ -174,6 +176,7 @@ class FleetRoutes3020 {
         def parts=run.parent.fullName.tokenize('/')
         if(parts.size()!=2 || !(parts[1]==~ /PR-[1-9][0-9]{0,9}|main/) || parts[1]=='PR-21219') return null
         def parent=parts[0],branch=parts[1]
+        if(parent in TvmPrTargets.JOBS && branch in TvmPrTargets.BLOCKED) return null
         def latest=run.parent.lastBuild?.number
         if(!latest || run.number>latest || (branch!='main' && run.number!=latest)) return null
         def rev=run.getAction(SCMRevisionAction.class)?.revision
@@ -234,13 +237,13 @@ def j=Jenkins.get()
 def log=Logger.getLogger('tvm.ci.fleet')
 assert cfg.groups.size()==6 && cfg.catalog.size()==13
 def ec2=AmazonEC2ClientBuilder.standard().withRegion(cfg.region).build()
-def fleet=new WorkerGroups3020(expected:cfg.groups,bootSha256:cfg.bootSha256,ec2:ec2,
+def fleet=new FleetWorkerGroups(expected:cfg.groups,bootSha256:cfg.bootSha256,ec2:ec2,
     autoscaling:AmazonAutoScalingClientBuilder.standard().withRegion(cfg.region).build())
 def groups=cfg.groups.keySet() as Set
 def leases=new ConcurrentHashMap()
 def booted=new ConcurrentHashMap()
-def gate=new FleetGate3020(groups:groups,leases:leases,fleet:fleet)
-assert !QueueTaskDispatcher.all().any{it.class.simpleName=='FleetGate3020'}
+def gate=new FleetWorkerDispatcher(groups:groups,leases:leases,fleet:fleet)
+assert !QueueTaskDispatcher.all().any{it.class.simpleName=='FleetWorkerDispatcher'}
 QueueTaskDispatcher.all().add(gate)
 def sts=AWSSecurityTokenServiceClientBuilder.standard().withRegion(cfg.region).build()
 // Exhaust the one use so EC2 Fleet retires an idle agent even at minimum capacity.
@@ -248,7 +251,7 @@ def exhaust={ n ->
     if(n.usesRemaining==1) n.decrementUsesRemaining()
     n.toComputer()?.setAcceptingTasks(false)
 }
-def boot=new FleetBoot3020(groups:groups,check:{ c,n ->
+def boot=new FleetWorkerListener(groups:groups,check:{ c,n ->
     String iid=n.nodeName
     def group=fleet.current(n.cloudName,iid,true)
     if(!group) {
@@ -283,6 +286,7 @@ def boot=new FleetBoot3020(groups:groups,check:{ c,n ->
     for(int attempt=0;attempt<28;attempt++) {
         def output=ec2.getConsoleOutput(new GetConsoleOutputRequest().withInstanceId(iid).withLatest(true)).output
         def text=output ? new String(output.decodeBase64(),'UTF-8') : ''
+        // Match the console prefix emitted by the deployed worker bootstrap.
         def keys=(text =~ /TVM-FLEET-3020 READY-(AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+\/]{43})/).collect{it[1]}.unique()
         if(keys.size()==1){key=keys[0];break}
         if(keys || text.contains('TVM-FLEET-3020 FAIL')) break
@@ -306,18 +310,18 @@ boot.register()
 def authorized={ l,renew ->
     def c=l.node.toComputer()
     if(!c?.channel?.is(l.channel) || !c.online || !j.getNode(l.node.nodeName)?.is(l.node) ||
-       !FleetRoutes3020.current(l.route)) return false
+       !FleetStageRoutes.current(l.route)) return false
     if(!renew) {
         if(l.worker.pin!=fleet.current(l.node.cloudName,l.node.nodeName)) return false
         def item=j.queue.items.find{it.id==l.id && it.task.is(l.task)}
         return !j.isQuietingDown() && c.idle && l.node.usesRemaining==1 &&
-            item instanceof Queue.BuildableItem && FleetRoutes3020.identify(item,cfg)==l.route
+            item instanceof Queue.BuildableItem && FleetStageRoutes.identify(item,cfg)==l.route
     }
     if(!l.ready || l.node.usesRemaining!=0) return false
     def executor=c.executors.find{it.currentExecutable?.parent?.is(l.task)}
     def work=executor?.currentWorkUnit
     return work?.work?.is(l.task) && work.context.item.id==l.id &&
-        FleetRoutes3020.match(l.task,l.route.label,cfg)==l.route
+        FleetStageRoutes.match(l.task,l.route.label,cfg)==l.route
 }
 def request={ lease ->
     def req=new AssumeRoleRequest().withRoleArn(cfg.role).withRoleSessionName('tvm-'+lease.id+'-'+lease.node.nodeName)
@@ -372,7 +376,7 @@ def tick={
             booted.remove(iid,l.worker)
             leases.remove(iid,l)
         } else if(l.node.usesRemaining==1 && c.idle &&
-                  ((selected && l.worker.pin!=selected) || !FleetRoutes3020.current(l.route) || now>=l.refreshAt)) {
+                  ((selected && l.worker.pin!=selected) || !FleetStageRoutes.current(l.route) || now>=l.refreshAt)) {
             retire(l.worker,l)
         } else if(now>=l.refreshAt) {
             try {
@@ -412,7 +416,7 @@ def tick={
         try{
             // Superseded docs can be cancelled even with no spare CPU workers.
             if(!free && item.assignedLabel?.name!='CPU') return
-            def route=FleetRoutes3020.identify(item,cfg)
+            def route=FleetStageRoutes.identify(item,cfg)
             if(!route) return
             if(route.supersededDocs) {
                 if(j.queue.cancel(item)) log.info("TVM cancelled superseded docs queue ${item.id}")

@@ -22,9 +22,13 @@ def check_job_filters():
     for source in sources.values():
         if source["repo"] == "tvm":
             pattern = re.compile(source["head-filter-regex"])
-            assert all(pattern.fullmatch(branch) for branch in ("main", "PR-212190"))
+            assert all(
+                pattern.fullmatch(branch)
+                for branch in ("main", "PR-212190", "PR-213970", "PR-21399")
+            )
             assert not any(
-                pattern.fullmatch("PR-21219" + suffix)
+                pattern.fullmatch("PR-" + pr + suffix)
+                for pr in ("21219", "21397", "21398")
                 for suffix in ("", "-head", "-merge")
             )
 
@@ -39,11 +43,12 @@ def check_job_filters():
             {"change-request": {"ignore-target-only-changes": True}},
             {"named-branches": [main_only]},
         ], name
+    return sorted(name for name, source in sources.items() if source["repo"] == "tvm")
 
 
 def main(state_file):
     """Check the rendered fleet and hand its mock state to the hook tests."""
-    check_job_filters()
+    tvm_jobs = check_job_filters()
     state = json.loads(state_file.read_text())
     outputs = state["outputs"]
     cfg = outputs["fleet_guard"]["value"]
@@ -57,6 +62,7 @@ def main(state_file):
     check_pools(root, cfg, by_name)
     check_sessions(cfg)
     (state_file.parent / "jenkins/fleet_guard.json").write_text(json.dumps(cfg))
+    (state_file.parent / "jenkins/tvm-jobs.txt").write_text("\n".join(tvm_jobs))
     print("PASS fleet settings, worker boot, role and session boundaries")
 
 

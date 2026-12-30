@@ -11,6 +11,6 @@
   tasks:
     - name: Render a startup hook for offline tests
       ansible.builtin.template:
-        src: ../ansible/roles/setup_jenkins_fleet/templates/tvm-stage-3020.groovy.j2
+        src: ../ansible/roles/setup_jenkins_fleet/templates/worker-security.groovy.j2
         dest: "{{ fleet_dir }}/hook.groovy"
         mode: '0600'

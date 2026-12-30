@@ -163,8 +163,14 @@ If the fleet outputs are missing or outdated, run **fleet-baseline** first.
 
 Use [refresh_fleet.yaml](scripts/refresh_fleet.yaml) for the initial migration
 and for changes to the hook or trusted stage catalog. Changes confined to the
-fleet role and tests skip the controller image build. Start from a clean,
-reviewed checkout matching the Terraform outputs. Use a control host with
+fleet role, tests and production job YAML skip automatic controller preparation. The fleet playbook
+does not apply job definitions. To publish those, manually run
+[prepare_jenkins](../.github/workflows/jenkins_prepare.yml) on `main` during
+a maintenance window after backing up the controller configuration. Other
+Jenkins changes in the same push can still trigger automatic preparation.
+
+Start from a clean, reviewed checkout matching the Terraform outputs.
+Use a control host with
 Ansible, jq, AWS CLI read access to production state, and verified private
 SSH access to the controller. Set `JENKINS_PRIVATE_IP` to the verified address.
 Preview the rendered configuration before scheduling maintenance.
@@ -181,8 +187,13 @@ drain builds and reconcile temporary queue holds. Repeat the command without
 `--check`. The playbook backs up both files under `/root`, restarts the existing
 service on a configuration change and verifies the same image logged
 `TVM verified six AWS worker groups` and completed Jenkins startup. Confirm
-Jenkins is accepting work. To roll back, stop Jenkins, restore both files from
-the recorded archive relative to `/var/jenkins` and start the same service.
+Jenkins is accepting work.
+
+Ansible includes `tvm-pr-policy.groovy` in the rendered `worker-security.groovy`
+startup script. It migrates the old script in place. The rollback archive uses
+the new filename even when it contains the previous code. To roll back, stop
+Jenkins, restore both files from the archive relative to `/var/jenkins`, verify
+that only one worker hook is installed, and start the same service.
 
 ## Deploy a controller image
 

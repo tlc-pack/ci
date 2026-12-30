@@ -67,9 +67,19 @@
       ansible.builtin.shell: |
         set -eu
         umask 077
+        cd /var/jenkins
+        hook=home/init.groovy.d/worker-security.groovy
+        legacy=home/init.groovy.d/tvm-stage-3020.groovy
+        current=$hook
+        if [ -e "$legacy" ]; then
+          test ! -e "$hook"
+          current=$legacy
+        fi
+        test -f "$current"
+        test ! -L "$current"
         backup=$(mktemp /root/jenkins-fleet-XXXXXXXX.tar)
-        tar -C /var/jenkins -cf "$backup" casc/fleet_config.yaml \
-          home/init.groovy.d/tvm-stage-3020.groovy
+        # Restoring the archive must replace the active hook, never add a second one.
+        tar -cf "$backup" --transform="s|^$current$|$hook|" casc/fleet_config.yaml "$current"
         echo "$backup"
       register: fleet_backup
       when: not ansible_check_mode
@@ -91,7 +101,7 @@
         started=$(docker container inspect -f '{{.State.StartedAt}}' jenkins)
         {% endraw %}
         find /var/jenkins/casc/fleet_config.yaml \
-          /var/jenkins/home/init.groovy.d/tvm-stage-3020.groovy \
+          /var/jenkins/home/init.groovy.d/worker-security.groovy \
           -newermt "$started" -print -quit
       register: staged_fleet
       changed_when: false
@@ -101,7 +111,7 @@
       ansible.builtin.command: systemctl restart jenkins.service
       when:
         - not ansible_check_mode
-        - fleet_casc.changed or fleet_hook.changed or staged_fleet.stdout != ""
+        - fleet_casc.changed or fleet_hook_migration.changed or fleet_hook.changed or staged_fleet.stdout != ""
 
     - name: Verify the same image loaded the worker hook and finished startup
       ansible.builtin.shell: |
